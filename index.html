@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#04060d" />
+  <title>BLOCK DASH 3D</title>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <div id="ui">
+    <div id="wave-flash" class="wave-flash"></div>
+    <div id="impact-flash" class="impact-flash"></div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-box hud-alive">
+        <span class="hud-label">VIVOS</span>
+        <span class="hud-value"><b id="hud-alive">16</b><i>/16</i></span>
+      </div>
+
+      <div id="kill-feed" class="kill-feed" aria-live="polite"></div>
+
+      <div class="hud-box hud-wave">
+        <span class="hud-label">ONDA</span>
+        <span class="hud-value" id="hud-wave">1</span>
+      </div>
+
+      <div class="hud-box hud-time">
+        <span class="hud-label">TEMPO</span>
+        <span class="hud-value"><b id="hud-time">0.0</b><i>s</i></span>
+      </div>
+
+      <div class="hud-box hud-best">
+        <span class="hud-label">RECORDE</span>
+        <span class="hud-value small" id="hud-best">—</span>
+      </div>
+
+      <div id="hud-mute" class="hud-mute">SOM ON</div>
+      <div id="hud-hint">WASD mover · ESPAÇO pular · ESPAÇO no ar / SHIFT dash · ESC pausa · M som</div>
+    </div>
+
+    <div id="toast" class="toast"></div>
+
+    <!-- MENU -->
+    <section id="screen-menu" class="screen">
+      <div class="menu-inner">
+        <p class="eyebrow">ARCADE · 16 COMPETITORES · 1 SOBREVIVENTE</p>
+        <h1 class="title">BLOCK<span>DASH</span></h1>
+        <p class="tagline">Paredes infinitas vêm do fundo da pista. Pule, desvie e dê dash.<br />A plataforma termina — o vazio não.</p>
+        <p class="legend">
+          <span class="legend-item"><i class="chip gold"></i> bloco dourado: dash quebra</span>
+          <span class="legend-item"><i class="chip hazard"></i> espinhos: empurram e atordoam</span>
+          <span class="legend-item"><i class="chip laser"></i> laser: elimina ao toque</span>
+        </p>
+        <button id="btn-play" class="btn primary">JOGAR</button>
+
+        <!-- Dicas de controle: duas versões, uma por tipo de ponteiro. O CSS
+             mostra .controls-desktop em pointer: fine e .controls-mobile em
+             pointer: coarse; nunca as duas ao mesmo tempo. -->
+        <div class="controls-grid controls-desktop">
+          <div class="ctrl"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>ou setas — mover</span></div>
+          <div class="ctrl"><kbd class="wide">ESPAÇO</kbd><span>pular</span></div>
+          <div class="ctrl"><kbd class="wide">ESPAÇO</kbd><span>no ar — dash</span></div>
+          <div class="ctrl"><kbd>SHIFT</kbd><kbd>CLIQUE</kbd><span>dash</span></div>
+          <div class="ctrl"><kbd>ESC</kbd><kbd>P</kbd><span>pausar</span></div>
+          <div class="ctrl"><kbd>M</kbd><span>som</span></div>
+        </div>
+
+        <div class="controls-mobile">
+          <div class="ctrl-mobile">
+            <span class="ctrl-mobile-glyph glyph-drag" aria-hidden="true"></span>
+            <span class="ctrl-mobile-text"><b>LADO ESQUERDO</b> — arraste para mover</span>
+          </div>
+          <div class="ctrl-mobile">
+            <span class="ctrl-mobile-glyph glyph-tap" aria-hidden="true"></span>
+            <span class="ctrl-mobile-text"><b>BOTÃO DIREITO</b> — pular / dash no ar</span>
+          </div>
+        </div>
+
+        <div id="skin-picker" class="skin-picker" role="group" aria-label="Skins do personagem"></div>
+        <p id="skin-hint" class="skin-hint">—</p>
+
+        <p class="record-line">RECORDE <b id="menu-best">—</b></p>
+      </div>
+    </section>
+
+    <!-- PAUSA -->
+    <section id="screen-pause" class="screen hidden">
+      <div class="menu-inner compact">
+        <h2 class="screen-title">PAUSADO</h2>
+        <p class="tagline">respira. a arena espera.</p>
+        <button id="btn-resume" class="btn primary">RETOMAR</button>
+        <button id="btn-quality" class="btn quality" type="button" aria-label="Alternar qualidade gráfica">GRÁFICOS: ALTO</button>
+        <p class="record-line dim">ESC ou P para continuar</p>
+      </div>
+    </section>
+
+    <!-- VITÓRIA -->
+    <section id="screen-win" class="screen hidden">
+      <div class="menu-inner compact">
+        <svg class="crown" viewBox="0 0 120 80" aria-hidden="true">
+          <path d="M8 64 L14 24 L36 42 L60 12 L84 42 L106 24 L112 64 Z" />
+          <rect x="8" y="64" width="104" height="10" rx="2" />
+          <circle cx="14" cy="22" r="5" /><circle cx="60" cy="10" r="5" /><circle cx="106" cy="22" r="5" />
+        </svg>
+        <h2 class="screen-title gold">VITÓRIA!</h2>
+        <p class="tagline">último sobrevivente da arena.</p>
+        <div class="win-stats">
+          <div><span>ONDAS</span><b id="win-wave">1</b></div>
+          <div><span>TEMPO</span><b id="win-time">0.0s</b></div>
+          <div><span>RECORDE</span><b id="win-best">0.0s</b></div>
+        </div>
+        <div class="btn-row">
+          <button id="btn-endless" class="btn">CONTINUAR NO INFINITO</button>
+          <button id="btn-again" class="btn primary">JOGAR DE NOVO</button>
+        </div>
+        <p class="record-line dim">R para recomeçar</p>
+      </div>
+    </section>
+
+    <!-- ELIMINADO -->
+    <section id="screen-dead" class="screen hidden">
+      <div class="menu-inner compact">
+        <h2 class="screen-title danger">ELIMINADO</h2>
+        <p class="tagline" id="dead-reason">você caiu no vazio.</p>
+        <div class="win-stats">
+          <div><span>ONDAS</span><b id="dead-wave">1</b></div>
+          <div><span>TEMPO</span><b id="dead-time">0.0s</b></div>
+          <div><span>RECORDE</span><b id="dead-best">0.0s</b></div>
+        </div>
+        <button id="btn-retry" class="btn primary">TENTAR DE NOVO <kbd>R</kbd></button>
+      </div>
+    </section>
+
+    <!-- ORIENTAÇÃO: só aparece em touch na vertical. Cobre a tela inteira e o
+         main.js pausa a partida enquanto ele estiver de pé. -->
+    <div id="rotate-overlay" class="rotate-overlay" role="status" aria-live="polite">
+      <div class="rotate-card">
+        <div class="rotate-phone" aria-hidden="true"></div>
+        <p class="rotate-title">GIRE O CELULAR PARA JOGAR</p>
+        <p class="rotate-sub">a arena roda na horizontal</p>
+      </div>
+    </div>
+
+    <!-- CONTROLES TOUCH (só visíveis em telas pointer: coarse) -->
+    <div id="touch-controls" class="touch-controls">
+      <!-- Metade esquerda inteira é área do joystick: o stick nasce no ponto
+           exato do toque (estilo Roblox) e some ao soltar. -->
+      <div id="touch-zone-left" class="touch-zone-left"></div>
+      <div id="touch-stick" class="touch-stick">
+        <div id="touch-knob" class="touch-knob"></div>
+      </div>
+      <div class="touch-buttons">
+        <!-- Um botão só: pula no chão/coyote e dá dash no ar, igual ao Espaço. -->
+        <button id="touch-jump" class="touch-btn" type="button" aria-label="Pular no chão ou dar dash no ar">
+          <span class="touch-btn-main">PULO</span>
+          <span class="touch-btn-sub">DASH NO AR</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- MUSIC MINI (player YouTube via IFrame API; container fica montado no DOM) -->
+    <div id="music-dock" class="music-dock">
+      <div id="music-panel" class="music-panel">
+        <div class="music-head">
+          <span class="music-title">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5.5v13l11-6.5z"/></svg>
+            YOUTUBE MINI
+          </span>
+          <div class="music-vol">
+            <span class="vol-tag" id="music-vol-tag">MÚSICA</span>
+            <input id="music-vol" class="vol-range" type="range" min="0" max="100" step="1" value="85" aria-label="Volume da música" title="Volume da música">
+            <button id="music-mute" class="music-mute" type="button" aria-label="Mutar ou desmutar música">🔊</button>
+          </div>
+          <div class="music-vol">
+            <span class="vol-tag" id="sfx-vol-tag">SFX</span>
+            <input id="sfx-vol" class="vol-range" type="range" min="0" max="100" step="1" value="100" aria-label="Volume dos efeitos sonoros" title="Volume dos efeitos do jogo">
+          </div>
+          <button id="music-close" class="music-close" type="button" aria-label="Fechar player">×</button>
+        </div>
+
+        <div id="music-player" class="music-player">
+          <div id="music-player-frame" class="music-player-frame"></div>
+        </div>
+
+        <form id="music-search-form" class="music-search-row" autocomplete="off">
+          <input id="music-search-input" class="music-search-input" type="search" enterkeyhint="search" placeholder="Link, ID ou nome da música..." aria-label="Colar link, ID ou nome da música">
+          <button id="music-search-go" class="music-search-go" type="submit">BUSCAR</button>
+        </form>
+
+        <div id="music-status" class="music-status" hidden></div>
+      </div>
+      <button id="music-toggle" class="music-toggle" type="button" aria-expanded="false" aria-controls="music-panel" aria-label="Abrir mini-player do YouTube" title="Música (YouTube)">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor" d="M8 5.5v13l11-6.5z"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

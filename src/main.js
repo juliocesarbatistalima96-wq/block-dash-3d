@@ -1,0 +1,2641 @@
+// BLOCK DASH 3D — jogo completo, Vite + Three.js + Web Audio procedural.
+// Física em passo fixo (1/120 s), personagem bean, 15 bots, paredes infinitas.
+
+import './style.css';
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+
+import { ARENA, PHYS, WAVE, BOT_COLORS, STORAGE, PLAYER_SKINS, wavePace } from './constants.js';
+import { audio } from './audio.js';
+import { createBean, updateBean, syncShadow, applyBeanSkin } from './character.js';
+import { buildArena } from './arena.js';
+import { pickPattern, buildPattern } from './waves.js';
+import { createParticles } from './particles.js';
+import { mountMusic } from './music.js';
+
+// ───────────────────────────── Perfil gráfico ─────────────────────────────
+// Celular nasce no BAIXO e desktop no ALTO; o botão da pausa cicla os três e a
+// escolha fica salva em localStorage. O passo fixo de física acompanha o perfil
+// (1/90 no BAIXO, 1/120 nos outros) e a densidade de bots vem do perfil do boot.
+const isMobile = window.matchMedia('(pointer: coarse)').matches;
+
+const QUALITY = {
+  low: {
+    id: 'low',
+    label: 'BAIXO',
+    pixelRatio: 1.25,
+    shadows: 'off',
+    shadowSize: 0,
+    particles: 0.45,
+    bloom: 0.5,
+    fixed: 1 / 90,
+    bots: 8
+  },
+  medium: {
+    id: 'medium',
+    label: 'MÉDIO',
+    pixelRatio: 1.5,
+    shadows: 'basic',
+    shadowSize: 512,
+    particles: 0.8,
+    bloom: 0.62,
+    fixed: 1 / 120,
+    bots: 15
+  },
+  high: {
+    id: 'high',
+    label: 'ALTO',
+    pixelRatio: 2,
+    shadows: 'soft',
+    shadowSize: 2048,
+    particles: 1,
+    bloom: 0.7,
+    fixed: 1 / 120,
+    bots: 15
+  }
+};
+const QUALITY_ORDER = ['low', 'medium', 'high'];
+
+function readQualityId() {
+  try {
+    const saved = localStorage.getItem(STORAGE.quality);
+    if (QUALITY_ORDER.includes(saved)) return saved;
+  } catch {
+    /* sem storage: cai no padrão do tipo de ponteiro */
+  }
+  return isMobile ? 'low' : 'high';
+}
+
+let qualityId = readQualityId();
+const quality = () => QUALITY[qualityId];
+
+const bootQuality = quality();
+const BOT_COUNT = bootQuality.bots;
+
+let FIXED = bootQuality.fixed;
+
+// Shake de câmera, FOV kick e bloom são os três efeitos que mais pesam para
+// quem pediu menos movimento: uma escala só governa os três.
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function motionScale() {
+  return reduceMotion.matches ? 0.25 : 1;
+}
+
+// ───────────────────────────── Renderer ─────────────────────────────
+const canvas = document.getElementById('game-canvas');
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  // Antialias custa caro em GPU de celular; o BAIXO do touch abre mão dele.
+  antialias: !isMobile,
+  powerPreference: 'high-performance'
+});
+renderer.setPixelRatio(Math.min(bootQuality.pixelRatio, window.devicePixelRatio || 1));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = bootQuality.shadows !== 'off';
+renderer.shadowMap.type =
+  bootQuality.shadows === 'basic' ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x04060d);
+scene.fog = new THREE.FogExp2(0x04060d, 0.014);
+
+const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 400);
+
+const arenaRefs = buildArena(scene);
+const fx = createParticles(scene);
+fx.setDensity(bootQuality.particles);
+
+// Fundo/ambiente muda de matiz por onda. Valores escolhidos a olho; não são
+// dados de engine e podem ser ajustados sem tocar na física.
+const WAVE_BG = [
+  new THREE.Color(0x04060d), new THREE.Color(0x070614), new THREE.Color(0x04101a),
+  new THREE.Color(0x0b0514), new THREE.Color(0x02120f), new THREE.Color(0x0e0810),
+  new THREE.Color(0x040a1a), new THREE.Color(0x0a0412)
+];
+const WAVE_HEMI = [
+  new THREE.Color(0x3b6fa8), new THREE.Color(0x4a4f9e), new THREE.Color(0x3b8fa0),
+  new THREE.Color(0x6a4ab0), new THREE.Color(0x3ba07a), new THREE.Color(0xa05a4a),
+  new THREE.Color(0x4a5fc0), new THREE.Color(0x8a4ab0)
+];
+const WAVE_DIR = [
+  new THREE.Color(0xbfe6ff), new THREE.Color(0xc9c6ff), new THREE.Color(0xb6fff4),
+  new THREE.Color(0xe6c0ff), new THREE.Color(0xc6ffd4), new THREE.Color(0xffd4b6),
+  new THREE.Color(0xc6d4ff), new THREE.Color(0xe6b6ff)
+];
+const WAVE_FLASH = [
+  'rgba(46, 230, 255, 0.45)', 'rgba(125, 107, 255, 0.45)', 'rgba(61, 232, 208, 0.45)',
+  'rgba(192, 107, 255, 0.45)', 'rgba(157, 255, 107, 0.45)', 'rgba(255, 143, 94, 0.45)',
+  'rgba(75, 140, 255, 0.45)', 'rgba(255, 107, 214, 0.45)'
+];
+
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(Math.min(bootQuality.pixelRatio, window.devicePixelRatio || 1));
+composer.setSize(window.innerWidth, window.innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const BLOOM_BASE = 0.7;
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), BLOOM_BASE, 0.5, 0.62);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// Bloom por perfil: o BAIXO corta o brilho para poupar fill rate de celular.
+function syncBloom() {
+  bloom.strength = reduceMotion.matches ? 0.32 : quality().bloom;
+}
+syncBloom();
+if (typeof reduceMotion.addEventListener === 'function') {
+  reduceMotion.addEventListener('change', syncBloom);
+}
+
+// ───────────────────────────── Materiais das paredes ─────────────────────────────
+// Bloco quebrável dourado: gradiente de ouro, facetas e rachaduras escuras.
+function createBreakTexture() {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+
+  const grad = g.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, '#fff6cf');
+  grad.addColorStop(0.42, '#ffcf3d');
+  grad.addColorStop(1, '#e07a06');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+
+  // Facetas claras dão leitura de metal.
+  for (let i = 0; i < 24; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    g.fillStyle = `rgba(255, 250, 214, ${0.06 + Math.random() * 0.14})`;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + (Math.random() * 2 - 1) * 34, y + Math.random() * 30);
+    g.lineTo(x + (Math.random() * 2 - 1) * 30, y + (Math.random() * 2 - 1) * 34);
+    g.closePath();
+    g.fill();
+  }
+
+  // Rachaduras escuras: mais grossas e mais fundas que a versão anterior, para
+  // o bloco quebrável se destacar de longe contra os sólidos coloridos.
+  g.strokeStyle = 'rgba(22, 10, 0, 0.96)';
+  g.lineWidth = 3.8;
+  for (let i = 0; i < 12; i++) {
+    let x = Math.random() * size;
+    let y = Math.random() * size;
+    g.beginPath();
+    g.moveTo(x, y);
+    for (let j = 0; j < 4; j++) {
+      x += (Math.random() * 2 - 1) * 27;
+      y += (Math.random() * 2 - 1) * 27;
+      g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+
+  // Núcleo quente das fissuras: um fio fino dentro do vinco, mais discreto que
+  // antes para o contraste escuro mandar na leitura.
+  g.strokeStyle = 'rgba(255, 226, 140, 0.68)';
+  g.lineWidth = 0.9;
+  for (let i = 0; i < 7; i++) {
+    let x = Math.random() * size;
+    let y = Math.random() * size;
+    g.beginPath();
+    g.moveTo(x, y);
+    for (let j = 0; j < 3; j++) {
+      x += (Math.random() * 2 - 1) * 19;
+      y += (Math.random() * 2 - 1) * 19;
+      g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+
+  // Borda escura e parafusos: o mapa cobre todas as faces do bloco, então a
+  // moldura fica bem definida mesmo com o brilho do bloom.
+  g.strokeStyle = 'rgba(24, 13, 0, 0.98)';
+  g.lineWidth = 9;
+  g.strokeRect(4.5, 4.5, size - 9, size - 9);
+
+  g.fillStyle = 'rgba(30, 16, 0, 0.9)';
+  for (const [bx, by] of [[11, 11], [size - 11, 11], [11, size - 11], [size - 11, size - 11]]) {
+    g.beginPath();
+    g.arc(bx, by, 3.4, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const breakTex = createBreakTexture();
+
+// Textura do bloco hazard: máscara em tons de cinza com listras diagonais de
+// perigo. A cor final vem do material (color 0x1f0006, bordô escuro): branco no
+// mapa = bordô cheio, cinza = bordô ainda mais fundo. O vermelho forte fica nos
+// cones (SPIKE_MAT) e nas arestas; aqui não há emissivo alto. Desenhada uma vez
+// no módulo e compartilhada por todos os blocos hazard, como breakTex.
+function createHazardTexture() {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+
+  // Branco = base bordô exata depois da multiplicação pelo color do material.
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, size, size);
+
+  // Listras a 45°: passo 34 px com traço de 18 px. O padrão é invariante na
+  // translação do tile, então as bordas fecham sem costura com RepeatWrapping.
+  g.strokeStyle = 'rgba(96, 96, 96, 0.92)';
+  g.lineWidth = 18;
+  for (let i = -size; i < size * 2; i += 34) {
+    g.beginPath();
+    g.moveTo(i, 0);
+    g.lineTo(i - size, size);
+    g.stroke();
+  }
+
+  // Fio claro no meio de cada listra: dá relevo sem virar emissivo.
+  g.strokeStyle = 'rgba(215, 215, 215, 0.5)';
+  g.lineWidth = 3;
+  for (let i = -size; i < size * 2; i += 34) {
+    g.beginPath();
+    g.moveTo(i - 9, 0);
+    g.lineTo(i - size - 9, size);
+    g.stroke();
+  }
+
+  // Vinco escuro nos cantos, mesma linguagem do bloco quebrável.
+  g.strokeStyle = 'rgba(18, 18, 18, 0.85)';
+  g.lineWidth = 7;
+  g.strokeRect(3.5, 3.5, size - 7, size - 7);
+
+  g.fillStyle = 'rgba(10, 10, 10, 0.9)';
+  for (const [bx, by] of [[10, 10], [size - 10, 10], [10, size - 10], [size - 10, size - 10]]) {
+    g.beginPath();
+    g.arc(bx, by, 2.8, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+const hazardTex = createHazardTexture();
+
+// Paleta vibrante dos blocos sólidos (low, tall, holeBottom, holeTop): uma
+// parede inteira sorteia uma destas 4 cores. Materiais e arestas nascem uma
+// única vez no módulo e são compartilhados por todas as paredes. O amarelo/ouro
+// fica reservado ao bloco quebrável (WALL_MAT.break): aqui o segundo tom é roxo
+// neon, que casa com a grade da arena.
+const WALL_SOLID_COLORS = [0x2ee6ff, 0x9d4edd, 0x52ff4d, 0xff3385];
+const WALL_SOLID_EDGE_COLORS = [0x9ff8ff, 0xd9a6ff, 0xc4ffb8, 0xffb3d4];
+const WALL_SOLID_MATS = WALL_SOLID_COLORS.map(
+  (color) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      emissive: color,
+      emissiveIntensity: 0.26,
+      roughness: 0.28,
+      metalness: 0.15
+    })
+);
+
+const WALL_MAT = {
+  break: new THREE.MeshStandardMaterial({
+    map: breakTex,
+    color: 0xffc23a,
+    emissive: 0xff9a12,
+    emissiveIntensity: 0.72,
+    roughness: 0.24,
+    metalness: 0.55,
+    transparent: true,
+    opacity: 0.97
+  }),
+  hazard: new THREE.MeshStandardMaterial({
+    map: hazardTex,
+    // Bordô escuro do corpo; o mapa é a máscara de listras em cinza.
+    color: 0x1f0006,
+    // Emissivo baixo: o bloco lê como massa escura; o vermelho forte mora nos
+    // cones e nas arestas (SPIKE_MAT / EDGE_MAT.hazard).
+    emissive: 0x1f0006,
+    emissiveIntensity: 0.2,
+    roughness: 0.62,
+    metalness: 0.34
+  }),
+  bounce: new THREE.MeshStandardMaterial({
+    color: 0x052a26,
+    emissive: 0x1de9b6,
+    emissiveIntensity: 0.85,
+    roughness: 0.26,
+    metalness: 0.35
+  }),
+  laser: new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xff2d6f).multiplyScalar(2.6),
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  }),
+  laserCore: new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xffd9e6).multiplyScalar(2.2),
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  })
+};
+
+// Espinhos visuais em cima dos blocos vermelhos. Geometria compartilhada:
+// disposeWall não pode descartá-la por parede.
+const SPIKE_GEO = new THREE.ConeGeometry(0.13, 0.38, 6);
+const SPIKE_MAT = new THREE.MeshStandardMaterial({
+  color: 0xff3648,
+  emissive: 0xff1a2e,
+  emissiveIntensity: 1.1,
+  roughness: 0.3,
+  metalness: 0.35
+});
+
+function lineMat(hex, mult = 1.8) {
+  return new THREE.LineBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(mult) });
+}
+
+const WALL_SOLID_EDGE_MATS = WALL_SOLID_EDGE_COLORS.map((hex) => lineMat(hex, 1.9));
+
+const EDGE_MAT = {
+  break: lineMat(0x2a1600, 1.0),
+  hazard: lineMat(0xff6a7a, 1.9),
+  bounce: lineMat(0x9dffe9, 2.2)
+};
+
+// Cor base da aresta hazard, guardada para o pulso em updateVisuals: o
+// LineBasicMaterial é compartilhado, então multiplicar em cima do próprio
+// valor a cada frame escureceria a aresta sem volta.
+const HAZARD_EDGE_BASE = new THREE.Color(0xff6a7a);
+
+// ───────────────────────────── Paredes ─────────────────────────────
+const walls = [];
+
+// Só os blocos especiais têm visual fixo; low/tall/holeBottom/holeTop usam a
+// cor sorteada para a parede inteira em createWall.
+const WALL_LOOK = {
+  break: { mat: WALL_MAT.break, edge: EDGE_MAT.break },
+  hazard: { mat: WALL_MAT.hazard, edge: EDGE_MAT.hazard },
+  bounce: { mat: WALL_MAT.bounce, edge: EDGE_MAT.bounce },
+  laser: { mat: WALL_MAT.laser, edge: null },
+  laserHigh: { mat: WALL_MAT.laser, edge: null }
+};
+
+// Geometria base compartilhada por TODO bloco de parede: um cubo unitário e a
+// malha de arestas dele. O tamanho de cada bloco vem de mesh.scale — antes cada
+// bloco criava um BoxGeometry e um EdgesGeometry próprios, o que dava GC stutter
+// em onda cheia (até ~90 blocos por parede, várias paredes vivas) e impedia o
+// renderer de reaproveitar buffer de geometria entre blocos.
+const WALL_BOX_GEO = new THREE.BoxGeometry(1, 1, 1);
+const WALL_EDGE_GEO = new THREE.EdgesGeometry(WALL_BOX_GEO);
+
+function createWall(data, speed) {
+  const group = new THREE.Group();
+  group.position.z = ARENA.spawnZ;
+
+  // Uma cor por parede; blocos especiais mantêm a cor funcional.
+  const colorIndex = Math.floor(Math.random() * WALL_SOLID_MATS.length);
+  const solidMat = WALL_SOLID_MATS[colorIndex];
+  const solidEdge = WALL_SOLID_EDGE_MATS[colorIndex];
+
+  for (const b of data.boxes) {
+    const look = WALL_LOOK[b.kind] || null;
+    const mat = look ? look.mat : solidMat;
+    const edgeMat = look ? look.edge : solidEdge;
+
+    // A caixa lógica b continua única para a física; o visual de paredes
+    // largas (b.w >= 2.2) é subdividido em cubos menores lado a lado.
+    const holder = new THREE.Group();
+    holder.position.set(b.x, b.y, b.z);
+
+    const pieces = b.laser
+      ? 1
+      : b.w >= 2.2
+        ? Math.max(2, Math.round(b.w / Math.max(1.25, Math.min(1.8, b.h))))
+        : 1;
+    const pieceW = b.w / pieces;
+
+    for (let i = 0; i < pieces; i++) {
+      const cube = new THREE.Mesh(WALL_BOX_GEO, mat);
+      cube.position.x = -b.w / 2 + (i + 0.5) * pieceW;
+      cube.scale.set(pieceW, b.h, b.d);
+      cube.castShadow = true;
+      cube.receiveShadow = true;
+
+      if (edgeMat) {
+        cube.add(new THREE.LineSegments(WALL_EDGE_GEO, edgeMat));
+      }
+
+      if (b.laser) {
+        // Núcleo é filho do bloco: geometria unitária com escala relativa,
+        // então herda a escala do pai e sai em b.w*0.985 x b.h*0.34 x b.d*0.3.
+        const core = new THREE.Mesh(WALL_BOX_GEO, WALL_MAT.laserCore);
+        core.scale.set(0.985, 0.34, 0.3);
+        cube.add(core);
+      }
+
+      holder.add(cube);
+    }
+
+    if (b.hazard) {
+      const cols = Math.max(2, Math.round(b.w / 0.55));
+      const rows = Math.max(1, Math.round(b.d / 0.55));
+      for (let ix = 0; ix < cols; ix++) {
+        for (let iz = 0; iz < rows; iz++) {
+          const spike = new THREE.Mesh(SPIKE_GEO, SPIKE_MAT);
+          spike.position.set(
+            -b.w / 2 + (ix + 0.5) * (b.w / cols),
+            b.h / 2 + 0.17,
+            -b.d / 2 + (iz + 0.5) * (b.d / rows)
+          );
+          spike.castShadow = true;
+          holder.add(spike);
+        }
+      }
+    }
+
+    group.add(holder);
+    b.mesh = holder;
+
+    // Bloco hazard alto (hazardgate): cones também na face frontal (+Z, lado
+    // de onde o jogador vem), para o perigo aparecer de longe. A base do cone
+    // fica colada na face: metade da altura (0.19) desloca o centro para fora.
+    if (b.hazard && b.h > 1.3) {
+      const faceCols = Math.max(2, Math.round(b.w / 0.7));
+      const faceRows = Math.max(2, Math.round(b.h / 0.7));
+      const faceZ = b.d / 2 + 0.19;
+      for (let ix = 0; ix < faceCols; ix++) {
+        for (let iy = 0; iy < faceRows; iy++) {
+          const spike = new THREE.Mesh(SPIKE_GEO, SPIKE_MAT);
+          spike.rotation.x = Math.PI / 2;
+          spike.position.set(
+            -b.w / 2 + (ix + 0.5) * (b.w / faceCols),
+            -b.h / 2 + (iy + 0.5) * (b.h / faceRows),
+            faceZ
+          );
+          spike.castShadow = true;
+          holder.add(spike);
+        }
+      }
+    }
+  }
+
+  scene.add(group);
+  return { group, boxes: data.boxes, speed, name: data.name };
+}
+
+function disposeWall(wall) {
+  scene.remove(wall.group);
+  // Nenhuma geometria é descartada aqui: WALL_BOX_GEO, WALL_EDGE_GEO e SPIKE_GEO
+  // são compartilhadas por todas as paredes — dispose por parede destruiria as
+  // seguintes. Materiais também são compartilhados e vivem até o fim da partida.
+}
+
+// ───────────────────────────── Personagens ─────────────────────────────
+function createCharacter(isPlayer, color, index) {
+  const bean = createBean(color, isPlayer);
+  scene.add(bean.group);
+  scene.add(bean.shadow);
+
+  const ch = {
+    index,
+    isPlayer,
+    color,
+    bean,
+    pos: new THREE.Vector3(),
+    vel: new THREE.Vector3(),
+    prevY: 0,
+    grounded: true,
+    coyote: 0,
+    jumpBuffer: 0,
+    dashTime: 0,
+    dashCd: 0,
+    dashReadyState: true,
+    dashUsed: false,
+    stun: 0,
+    hazardCd: 0,
+    bounceCd: 0,
+    alive: true,
+    deadTimer: 0,
+    runSpeed: 0,
+    facing: 0,
+    trailColor: color,
+    skill: 1,
+    dashSkill: 1,
+    dashRisk: 0.25,
+    jumpLead: 2.5,
+    jumpError: 0.2,
+    reaction: 0.1,
+    trailTimer: 0,
+    bumpCd: 0,
+    lastCause: 'void',
+    preferredX: 0,
+    aiTimer: 0,
+    dec: { mx: 0, mz: 0, jump: false, dash: false, dx: 0, dz: -1 }
+  };
+
+  placeCharacter(ch, 0, 0);
+  return ch;
+}
+
+function placeCharacter(ch, x, z) {
+  ch.pos.set(x, 0, z);
+  ch.vel.set(0, 0, 0);
+  ch.prevY = 0;
+  ch.grounded = true;
+  ch.coyote = 0;
+  ch.jumpBuffer = 0;
+  ch.dashTime = 0;
+  ch.dashCd = 0;
+  ch.dashReadyState = true;
+  ch.dashUsed = false;
+  ch.stun = 0;
+  ch.hazardCd = 0;
+  ch.bounceCd = 0;
+  ch.alive = true;
+  ch.deadTimer = 0;
+  ch.runSpeed = 0;
+  ch.facing = 0;
+  ch.aiTimer = 0;
+  ch.trailTimer = 0;
+  ch.bumpCd = 0;
+  ch.lastCause = 'void';
+  ch.dec.mx = 0;
+  ch.dec.mz = 0;
+  ch.dec.jump = false;
+  ch.dec.dash = false;
+
+  ch.bean.group.visible = true;
+  ch.bean.group.position.set(x, 0, z);
+  ch.bean.group.rotation.set(0, 0, 0);
+  ch.bean.body.rotation.set(0, 0, 0);
+  ch.bean.body.position.y = 0.7;
+  ch.bean.armL.rotation.x = 0;
+  ch.bean.armR.rotation.x = 0;
+  ch.bean.legL.rotation.x = 0;
+  ch.bean.legR.rotation.x = 0;
+  ch.bean.shadow.visible = true;
+  ch.bean.shadow.position.set(x, 0.02, z);
+}
+
+const player = createCharacter(true, 0x74dcff, 0);
+const bots = [];
+for (let i = 0; i < BOT_COUNT; i++) {
+  bots.push(createCharacter(false, BOT_COLORS[i % BOT_COLORS.length], i + 1));
+}
+const characters = [player, ...bots];
+
+// ───────────────────────────── Estado e UI ─────────────────────────────
+const state = {
+  mode: 'menu',
+  time: 0,
+  wave: 1,
+  spawnIndex: 0,
+  spawnTimer: WAVE.firstDelay,
+  winTimer: 0,
+  deadTimer: 0,
+  deadReason: '',
+  endless: false,
+  shake: 0,
+  fovKick: 0,
+  bestTime: 0,
+  bestWave: 0,
+  selectedSkin: 'cyan',
+  deaths: [],
+  breakCombo: 0,
+  comboTimer: 0,
+  quality: qualityId,
+  autoplay: false
+};
+
+const ui = {
+  hud: document.getElementById('hud'),
+  alive: document.getElementById('hud-alive'),
+  wave: document.getElementById('hud-wave'),
+  time: document.getElementById('hud-time'),
+  best: document.getElementById('hud-best'),
+  mute: document.getElementById('hud-mute'),
+  toast: document.getElementById('toast'),
+  killFeed: document.getElementById('kill-feed'),
+  flash: document.getElementById('wave-flash'),
+  impact: document.getElementById('impact-flash'),
+  touch: document.getElementById('touch-controls'),
+  screens: {
+    menu: document.getElementById('screen-menu'),
+    pause: document.getElementById('screen-pause'),
+    win: document.getElementById('screen-win'),
+    dead: document.getElementById('screen-dead')
+  },
+  menuBest: document.getElementById('menu-best'),
+  skinHint: document.getElementById('skin-hint'),
+  btnQuality: document.getElementById('btn-quality'),
+  winWave: document.getElementById('win-wave'),
+  winTime: document.getElementById('win-time'),
+  winBest: document.getElementById('win-best'),
+  deadReason: document.getElementById('dead-reason'),
+  deadWave: document.getElementById('dead-wave'),
+  deadTime: document.getElementById('dead-time'),
+  deadBest: document.getElementById('dead-best')
+};
+
+// ───────────────────────────── Qualidade ─────────────────────────────
+function qualityRatio() {
+  return Math.min(quality().pixelRatio, window.devicePixelRatio || 1);
+}
+
+// Aplica um perfil na hora: pixelRatio, sombras, bloom e densidade de
+// partículas. O mapa de sombra antigo é descartado para nascer no tamanho novo.
+function applyQuality(id, { persist = true } = {}) {
+  const q = QUALITY[id] || QUALITY.high;
+  qualityId = q.id;
+  FIXED = q.fixed;
+  state.quality = q.id;
+
+  const ratio = Math.min(q.pixelRatio, window.devicePixelRatio || 1);
+  renderer.setPixelRatio(ratio);
+  composer.setPixelRatio(ratio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+
+  const shadowsOn = q.shadows !== 'off';
+  renderer.shadowMap.enabled = shadowsOn;
+  renderer.shadowMap.type = q.shadows === 'basic' ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+
+  const dir = arenaRefs.dir;
+  if (dir) {
+    dir.castShadow = shadowsOn;
+    if (shadowsOn) {
+      dir.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+      if (dir.shadow.map) {
+        dir.shadow.map.dispose();
+        dir.shadow.map = null;
+      }
+    }
+  }
+
+  fx.setDensity(q.particles);
+  syncBloom();
+
+  // Trocar o tipo de shadow map exige recompilar os shaders que amostram sombra.
+  renderer.shadowMap.needsUpdate = true;
+  scene.traverse((obj) => {
+    const mat = obj.material;
+    if (!mat) return;
+    if (Array.isArray(mat)) {
+      for (const m of mat) m.needsUpdate = true;
+    } else {
+      mat.needsUpdate = true;
+    }
+  });
+
+  if (ui.btnQuality) ui.btnQuality.textContent = `GRÁFICOS: ${q.label}`;
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE.quality, q.id);
+    } catch {
+      /* sem storage: o perfil vale só para esta sessão */
+    }
+  }
+  return q;
+}
+
+function cycleQuality() {
+  const next = QUALITY_ORDER[(QUALITY_ORDER.indexOf(qualityId) + 1) % QUALITY_ORDER.length];
+  applyQuality(next);
+  audio.init();
+  audio.ui();
+  showToast(`GRÁFICOS: ${QUALITY[next].label}`, 'wave');
+}
+
+function loadBest() {
+  try {
+    state.bestTime = parseFloat(localStorage.getItem(STORAGE.bestTime) || '0') || 0;
+    state.bestWave = parseInt(localStorage.getItem(STORAGE.bestWave) || '0', 10) || 0;
+  } catch {
+    state.bestTime = 0;
+    state.bestWave = 0;
+  }
+  state.selectedSkin = readSelectedSkin();
+}
+
+function saveBest() {
+  try {
+    if (state.time > state.bestTime) {
+      state.bestTime = state.time;
+      localStorage.setItem(STORAGE.bestTime, String(state.bestTime));
+    }
+    if (state.wave > state.bestWave) {
+      state.bestWave = state.wave;
+      localStorage.setItem(STORAGE.bestWave, String(state.bestWave));
+    }
+  } catch {
+    /* localStorage indisponível: recorde fica só em memória */
+  }
+  refreshSkinPicker();
+  syncRecordHighlight();
+}
+
+// ───────────────────────────── Skins ─────────────────────────────
+// Leitura/escrita tolerantes a file:// (localStorage pode lançar).
+function readSelectedSkin() {
+  try {
+    const saved = localStorage.getItem(STORAGE.selectedSkin);
+    if (saved && PLAYER_SKINS.some((skin) => skin.id === saved)) return saved;
+  } catch {
+    /* sem storage: a skin padrão vale para esta sessão */
+  }
+  return PLAYER_SKINS[0].id;
+}
+
+function saveSelectedSkin(id) {
+  try {
+    localStorage.setItem(STORAGE.selectedSkin, id);
+  } catch {
+    /* sem storage: a escolha vale só para esta sessão */
+  }
+}
+
+function skinById(id) {
+  return PLAYER_SKINS.find((skin) => skin.id === id) || PLAYER_SKINS[0];
+}
+
+function isSkinUnlocked(skin) {
+  return skin.unlockWave <= 1 || state.bestWave >= skin.unlockWave;
+}
+
+// Cor do rastro do dash segue a skin; o corpo e a faixa vêm do applyBeanSkin.
+function applySkinToPlayer(skin) {
+  applyBeanSkin(player.bean, skin);
+  player.trailColor = skin.trail;
+}
+
+function selectSkin(id, { silent = false } = {}) {
+  const skin = skinById(id);
+  if (!isSkinUnlocked(skin)) {
+    if (!silent) {
+      showToast(`BLOQUEADA: ONDA ${skin.unlockWave}`, 'wave');
+      audio.init();
+      audio.ui();
+    }
+    return false;
+  }
+
+  state.selectedSkin = skin.id;
+  applySkinToPlayer(skin);
+  saveSelectedSkin(skin.id);
+  refreshSkinPicker();
+
+  if (!silent) {
+    audio.init();
+    audio.ui();
+  }
+  return true;
+}
+
+function refreshSkinPicker() {
+  const root = document.getElementById('skin-picker');
+  if (!root) return;
+  for (const dot of root.querySelectorAll('.skin-dot')) {
+    const skin = skinById(dot.dataset.skin);
+    const unlocked = isSkinUnlocked(skin);
+    dot.classList.toggle('locked', !unlocked);
+    dot.classList.toggle('active', unlocked && state.selectedSkin === skin.id);
+    dot.title = unlocked ? skin.name : `${skin.name} — desbloqueia na onda ${skin.unlockWave}`;
+    dot.setAttribute(
+      'aria-label',
+      unlocked ? skin.name : `${skin.name} (bloqueada, onda ${skin.unlockWave})`
+    );
+    const lock = dot.querySelector('.skin-lock');
+    if (lock) lock.setAttribute('aria-hidden', unlocked ? 'true' : 'false');
+  }
+  setSkinHint(skinById(state.selectedSkin));
+}
+
+// Linha abaixo das bolinhas: requisito da skin bloqueada ou nome da livre.
+function setSkinHint(skin) {
+  if (!ui.skinHint) return;
+  const unlocked = isSkinUnlocked(skin);
+  ui.skinHint.textContent = unlocked ? skin.name : `DESBLOQUEIA NA ONDA ${skin.unlockWave}`;
+  ui.skinHint.classList.toggle('locked', !unlocked);
+}
+
+function mountSkinPicker() {
+  const root = document.getElementById('skin-picker');
+  if (!root) return;
+  root.innerHTML = '';
+
+  for (const skin of PLAYER_SKINS) {
+    const dot = document.createElement('button');
+    dot.type = 'button';
+    dot.className = 'skin-dot';
+    dot.dataset.skin = skin.id;
+    dot.dataset.unlock = `ONDA ${skin.unlockWave}`;
+    dot.style.setProperty('--skin-color', `#${skin.body.toString(16).padStart(6, '0')}`);
+
+    // Cadeado sutil nas bloqueadas; o CSS esconde quando a bolinha perde .locked.
+    const lock = document.createElement('span');
+    lock.className = 'skin-lock';
+    lock.setAttribute('aria-hidden', 'true');
+    dot.appendChild(lock);
+
+    dot.addEventListener('click', () => selectSkin(skin.id));
+    // Focar ou passar por cima mostra o requisito daquela skin; sair volta
+    // para a skin selecionada.
+    dot.addEventListener('pointerenter', () => setSkinHint(skin));
+    dot.addEventListener('pointerleave', () => setSkinHint(skinById(state.selectedSkin)));
+    dot.addEventListener('focus', () => setSkinHint(skin));
+    dot.addEventListener('blur', () => setSkinHint(skinById(state.selectedSkin)));
+    root.appendChild(dot);
+  }
+
+  refreshSkinPicker();
+}
+
+function fmt(t) {
+  return `${Math.max(0, t).toFixed(1)}s`;
+}
+
+// RECORDE em ciano brilhante assim que houver valor real (maior que zero).
+function syncRecordHighlight() {
+  const hot = state.bestTime > 0;
+  const text = hot ? fmt(state.bestTime) : '—';
+  ui.menuBest.textContent = text;
+  ui.best.textContent = text;
+  ui.menuBest.classList.toggle('is-hot', hot);
+  ui.best.classList.toggle('is-hot', hot);
+}
+
+function showScreen(name) {
+  for (const [key, el] of Object.entries(ui.screens)) {
+    el.classList.toggle('hidden', key !== name);
+  }
+  const hudVisible = name === null || name === 'pause';
+  ui.hud.classList.toggle('hidden', !hudVisible);
+  // O stick e os botões touch só existem durante a partida: no menu e nas
+  // telas de fim eles ficariam por cima do texto.
+  if (ui.touch) ui.touch.classList.toggle('on', name === null);
+}
+
+let toastTimer = null;
+function showToast(text, kind = '') {
+  ui.toast.textContent = text;
+  ui.toast.className = 'toast';
+  if (kind) ui.toast.classList.add(kind);
+  void ui.toast.offsetWidth;
+  ui.toast.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ui.toast.classList.remove('show'), 2200);
+}
+
+// Kill feed discreto: no máximo 3 linhas, cada uma some em 2.5 s. Só textContent.
+function pushKillFeed(text) {
+  const root = ui.killFeed;
+  if (!root) return;
+  const line = document.createElement('div');
+  line.className = 'kill-line';
+  line.textContent = text;
+  root.appendChild(line);
+  while (root.children.length > 3) root.removeChild(root.firstElementChild);
+  setTimeout(() => {
+    if (line.parentNode === root) root.removeChild(line);
+  }, 2500);
+}
+
+// Vinheta vermelha curta no impacto dos espinhos / laser.
+function triggerImpact() {
+  ui.impact.classList.remove('hit');
+  void ui.impact.offsetWidth;
+  ui.impact.classList.add('hit');
+}
+
+// updateHud roda todo frame; só toca no DOM quando o texto exibido muda.
+const hudCache = { alive: '', wave: '', time: '', best: '' };
+
+function setHudText(node, key, value) {
+  if (hudCache[key] === value) return;
+  hudCache[key] = value;
+  node.textContent = value;
+}
+
+function updateHud() {
+  const alive = (player.alive ? 1 : 0) + bots.reduce((n, b) => n + (b.alive ? 1 : 0), 0);
+  setHudText(ui.alive, 'alive', String(alive));
+  setHudText(ui.wave, 'wave', String(state.wave));
+  setHudText(ui.time, 'time', state.time.toFixed(1));
+  setHudText(ui.best, 'best', state.bestTime > 0 ? fmt(state.bestTime) : '—');
+}
+
+// ───────────────────────────── Física ─────────────────────────────
+function tryJump(ch) {
+  if (!ch.alive || ch.dashTime > 0 || ch.stun > 0) return false;
+  if (!(ch.grounded || ch.coyote > 0)) return false;
+
+  const P = ch.isPlayer ? PHYS.player : PHYS.bot;
+  ch.vel.y = P.jump;
+  ch.grounded = false;
+  ch.coyote = 0;
+  ch.jumpBuffer = 0;
+
+  if (ch.isPlayer) {
+    audio.jump();
+    fx.dust(ch.pos, 8, 0xd8fbff);
+    fx.burst(ch.pos, 0x9ff8ff, 6, {
+      speed: 2.2,
+      up: 1.5,
+      grav: -5,
+      drag: 2.6,
+      life: 0.4,
+      size: 0.08,
+      glow: true
+    });
+  } else if (Math.abs(ch.pos.z - player.pos.z) < 24) {
+    fx.dust(ch.pos, 2, ch.color);
+  }
+  return true;
+}
+
+function tryDash(ch, dx, dz) {
+  if (!ch.alive || ch.dashCd > 0) return false;
+  if (!ch.grounded && ch.dashUsed) return false;
+  if (ch.stun > 0) return false;
+
+  let len = Math.hypot(dx, dz);
+  if (len < 1e-4) {
+    dx = 0;
+    dz = -1;
+    len = 1;
+  }
+  dx /= len;
+  dz /= len;
+
+  // Dash é um impulso horizontal limpo: sem subida e sem gravidade enquanto
+  // durar. No ar isso evita a parábola que atrapalhava alinhar o bloco dourado.
+  const airDash = !ch.grounded;
+  ch.vel.x = dx * PHYS.dash.speed;
+  ch.vel.z = dz * PHYS.dash.speed;
+  ch.vel.y = 0;
+  ch.dashTime = PHYS.dash.time;
+  ch.dashCd = PHYS.dash.cooldown;
+  ch.trailTimer = 0;
+  if (airDash) ch.dashUsed = true;
+  ch.grounded = false;
+
+  if (ch.isPlayer) {
+    audio.dash();
+    fx.dust(ch.pos, 9);
+    state.shake = Math.max(state.shake, 0.2);
+    state.fovKick = Math.max(state.fovKick, 3.4);
+  }
+  return true;
+}
+
+// Espinhos não matam: arremessam para trás e para cima e atordoam por 0,5 s.
+// A eliminação só vem depois, se o corpo cair da plataforma ou tocar no laser.
+function hitHazard(ch, wall, b) {
+  if (ch.hazardCd > 0) return;
+  ch.hazardCd = PHYS.hazard.cooldown;
+  ch.stun = PHYS.hazard.stun;
+  ch.dashTime = 0;
+  ch.grounded = false;
+  ch.dashUsed = false;
+
+  // Devolve o corpo para trás da face do bloco, no sentido +Z (o mesmo para
+  // onde a parede viaja), e soma o empurrão à velocidade dela.
+  const bz = wall.group.position.z + b.z;
+  const bodyRadius = ch.isPlayer ? PHYS.player.radius : PHYS.bot.radius;
+  const rear = bz + b.d / 2 + bodyRadius + 0.03;
+  if (ch.pos.z < rear) ch.pos.z = rear;
+
+  ch.vel.z = Math.max(ch.vel.z, wall.speed + PHYS.hazard.knockZ);
+  ch.vel.y = Math.max(ch.vel.y, PHYS.hazard.knockY);
+  ch.vel.x += (Math.random() * 2 - 1) * 2.2;
+
+  const at = new THREE.Vector3(ch.pos.x, ch.pos.y + 0.55, ch.pos.z);
+  fx.burst(at, 0xff3345, 16, {
+    speed: 7,
+    up: 6,
+    life: 0.5,
+    size: 0.14,
+    glow: true
+  });
+  fx.burst(at, 0xfff0c0, 8, {
+    speed: 4,
+    up: 5,
+    life: 0.3,
+    size: 0.09,
+    glow: true
+  });
+
+  if (ch.isPlayer) {
+    audio.spike();
+    state.shake = Math.max(state.shake, 0.55);
+    state.fovKick = Math.max(state.fovKick, 4.2);
+    triggerImpact();
+  }
+}
+
+function breakBox(wall, b, source) {
+  if (b.broken) return;
+  b.broken = true;
+  if (b.mesh) b.mesh.visible = false;
+
+  const wp = new THREE.Vector3(b.x, b.y, wall.group.position.z + b.z);
+  fx.shards(wp, 0xffc23a, 18);
+  fx.burst(wp, 0xfff3c4, 8, {
+    speed: 9,
+    up: 8,
+    life: 0.45,
+    size: 0.07,
+    vz: wall.speed * 0.35,
+    grav: -10,
+    glow: true
+  });
+
+  const dist = player.alive ? player.pos.distanceTo(wp) : 20;
+
+  if (source && source.isPlayer) {
+    state.breakCombo += 1;
+    state.comboTimer = 3.2;
+    audio.comboBreak(state.breakCombo);
+    if (state.breakCombo >= 2) showToast(`COMBO ${state.breakCombo}X`);
+    state.shake = Math.max(state.shake, 0.34);
+    state.fovKick = Math.max(state.fovKick, 2.4);
+  } else if (state.mode !== 'menu') {
+    // Demo do menu: a quebra aparece, mas sem áudio nem tremor de câmera.
+    audio.breakBlock(Math.max(0.18, 1 - dist / 45));
+    if (player.alive && dist < 14) {
+      state.shake = Math.max(state.shake, 0.1);
+    }
+  }
+}
+
+function eliminate(ch, cause) {
+  if (!ch.alive) return;
+  const finalCause = cause || ch.lastCause || 'void';
+  ch.lastCause = finalCause;
+  ch.alive = false;
+  ch.deadTimer = 0;
+  ch.dashTime = 0;
+
+  const burstHex =
+    finalCause === 'fence'
+      ? 0xff6a2a
+      : finalCause === 'hazard'
+        ? 0xff2d3f
+        : ch.isPlayer ? 0xe8fbff : ch.color;
+  const burstAt = new THREE.Vector3(ch.pos.x, ch.pos.y + 0.6, ch.pos.z);
+  fx.burst(burstAt, burstHex, finalCause === 'fence' ? 34 : 22, {
+    speed: finalCause === 'fence' ? 9 : 7,
+    up: finalCause === 'fence' ? 10 : 8,
+    life: 1.1,
+    size: 0.17,
+    grav: -16
+  });
+  if (finalCause === 'fence') {
+    fx.burst(burstAt, 0xfff1c4, 10, {
+      speed: 11,
+      up: 11,
+      life: 0.5,
+      size: 0.1,
+      grav: -8,
+      glow: true
+    });
+  }
+
+  // Demo do menu: o corpo sai em partículas, mas sem áudio, kill feed, contagem
+  // de mortes ou vitória — menuUpdate devolve o bot para a faixa da demo.
+  if (state.mode === 'menu') return;
+
+  if (ch.isPlayer) {
+    if (finalCause === 'laser' || finalCause === 'fence') audio.laser();
+    audio.eliminate();
+    state.shake = 0.9;
+    state.fovKick = Math.max(state.fovKick, 6);
+    state.mode = 'dying';
+    state.deadReason =
+      finalCause === 'fence'
+        ? 'você tocou na cerca de laser.'
+        : finalCause === 'laser'
+          ? 'o laser te atingiu.'
+          : finalCause === 'hazard'
+            ? 'você tocou nos espinhos vermelhos.'
+            : 'você caiu no vazio.';
+    if (finalCause === 'fence' || finalCause === 'laser') triggerImpact();
+    state.deadTimer = 1.15;
+    saveBest();
+    updateHud();
+  } else {
+    const dist = player.alive ? player.pos.distanceTo(ch.pos) : 30;
+    audio.eliminate(Math.max(0.1, 0.75 - dist / 70));
+    const causeLabel =
+      finalCause === 'laser'
+        ? 'LASER'
+        : finalCause === 'fence'
+          ? 'CERCA'
+          : finalCause === 'hazard'
+            ? 'ESPINHOS'
+            : 'VAZIO';
+    pushKillFeed(`BOT #${ch.index} → ${causeLabel}`);
+    state.deaths.push({
+      t: +state.time.toFixed(1),
+      bot: ch.index,
+      x: +ch.pos.x.toFixed(1),
+      y: +ch.pos.y.toFixed(1),
+      z: +ch.pos.z.toFixed(1),
+      cause: finalCause,
+      laser: finalCause === 'laser',
+      hazard: finalCause === 'hazard',
+      fence: finalCause === 'fence'
+    });
+    updateHud();
+    if (!state.endless && player.alive && bots.every((b) => !b.alive)) {
+      state.winTimer = 1.5;
+    }
+  }
+}
+
+function updateDead(ch, h) {
+  if (ch.alive) return;
+  ch.deadTimer += h;
+  ch.vel.y += PHYS.gravity * h;
+  ch.pos.addScaledVector(ch.vel, h);
+  ch.bean.group.rotation.z += h * 2.2;
+  if (ch.deadTimer > 2.4) {
+    ch.bean.group.visible = false;
+    ch.bean.shadow.visible = false;
+  }
+}
+
+function simulateCharacter(ch, h, intent) {
+  if (!ch.alive) return;
+
+  const P = ch.isPlayer ? PHYS.player : PHYS.bot;
+  ch.prevY = ch.pos.y;
+
+  // Recarga do dash: som só na borda ready=false→true. A flag por personagem
+  // impede repetir o blip enquanto dashCd fica em 0.
+  const dashReadyBefore = ch.dashReadyState;
+  if (ch.dashCd > 0) ch.dashCd = Math.max(0, ch.dashCd - h);
+  ch.dashReadyState = ch.dashCd <= 0;
+  if (ch.dashReadyState && !dashReadyBefore && ch.isPlayer && ch.grounded) audio.dashReady();
+  if (ch.hazardCd > 0) ch.hazardCd = Math.max(0, ch.hazardCd - h);
+  if (ch.bounceCd > 0) ch.bounceCd = Math.max(0, ch.bounceCd - h);
+  if (ch.jumpBuffer > 0) ch.jumpBuffer = Math.max(0, ch.jumpBuffer - h);
+  if (ch.bumpCd > 0) ch.bumpCd -= h;
+  if (ch.stun > 0) {
+    ch.stun -= h;
+    intent.mx = 0;
+    intent.mz = 0;
+    intent.jump = false;
+    intent.dash = false;
+  }
+
+  // Jump buffer: se o pulo foi apertado um pouco antes do chão, ele dispara
+  // no primeiro passo com piso disponível (inclusive no coyote time).
+  if (ch.jumpBuffer > 0 && ch.stun <= 0 && ch.dashTime <= 0 && (ch.grounded || ch.coyote > 0)) {
+    tryJump(ch);
+  }
+  if (intent.jump) tryJump(ch);
+  if (intent.dash) tryDash(ch, intent.dx, intent.dz);
+
+  let mx = intent.mx;
+  let mz = intent.mz;
+  const len = Math.hypot(mx, mz);
+  if (len > 1e-4) {
+    mx /= len;
+    mz /= len;
+  } else {
+    mx = 0;
+    mz = 0;
+  }
+
+  if (ch.dashTime > 0) {
+    ch.trailTimer -= h;
+    if (ch.trailTimer <= 0) {
+      ch.trailTimer = 0.026;
+      const sp = Math.hypot(ch.vel.x, ch.vel.z);
+      if (sp > 1 && (ch.isPlayer || Math.abs(ch.pos.z - player.pos.z) < 24)) {
+        const inv = 1 / sp;
+        fx.dashTrail(
+          ch.pos.x,
+          ch.pos.y + 0.55,
+          ch.pos.z,
+          ch.isPlayer ? ch.trailColor : ch.color,
+          ch.vel.x * inv,
+          ch.vel.z * inv,
+          ch.isPlayer ? 3 : 1
+        );
+      }
+    }
+    ch.dashTime -= h;
+  } else {
+    const accel = ch.grounded ? P.accelGround : P.accelAir;
+    const k = 1 - Math.exp(-accel * h);
+    ch.vel.x += (mx * P.speed - ch.vel.x) * k;
+    ch.vel.z += (mz * P.speed - ch.vel.z) * k;
+  }
+
+  // Dash aéreo ignora a gravidade para manter a linha reta; fora dele, a queda
+  // recebe o multiplicador de aterrissagem firme.
+  if (ch.dashTime <= 0) {
+    const fall = ch.vel.y < 0 ? PHYS.fallMultiplier : 1;
+    ch.vel.y += PHYS.gravity * fall * h;
+  }
+  ch.pos.x += ch.vel.x * h;
+  ch.pos.z += ch.vel.z * h;
+  ch.pos.y += ch.vel.y * h;
+
+  let grounded = false;
+  let carried = 0;
+  // Raio da entidade: player e bot têm o mesmo valor hoje, mas a física lê o
+  // raio do tipo certo (P) para não quebrar se um deles mudar.
+  const r = P.radius;
+  const bodyH = 1.14;
+  const hitInset = PHYS.hitInset;
+
+  for (const wall of walls) {
+    const wz = wall.group.position.z;
+    if (wz < ch.pos.z - 10 || wz > ch.pos.z + 10) continue;
+
+    for (const b of wall.boxes) {
+      if (b.broken) continue;
+
+      const bx = b.x;
+      const bz = wz + b.z;
+      // 12% de margem a menos em X/Z mata o encostão fantasma. Durante o
+      // dash, bloco quebrável ganha caixa frontal maior para o break perdoar
+      // raspar de lado; o resto do mundo continua com a caixa reduzida.
+      const inset = ch.dashTime > 0 && b.breakable ? PHYS.dashHitInset : hitInset;
+      const hw = (b.w / 2) * inset;
+      const hd = (b.d / 2) * inset;
+      const hh = b.h / 2;
+      const top = b.y + hh;
+      const bottom = b.y - hh;
+      // Laser e espinho também perdem 12% no eixo Y: passar raspando por cima
+      // ou por baixo não mata nem empurra.
+      const yPad = hh * (1 - hitInset);
+
+      if (Math.abs(ch.pos.x - bx) >= hw + r) continue;
+      if (Math.abs(ch.pos.z - bz) >= hd + r) continue;
+
+      const yOverlap = ch.pos.y < top - 0.01 && ch.pos.y + bodyH > bottom + 0.01;
+      const yOverlapTight = ch.pos.y < top - yPad && ch.pos.y + bodyH > bottom + yPad;
+
+      if (b.laser) {
+        // Laser é letal: encostar elimina na hora.
+        if (yOverlapTight) {
+          eliminate(ch, 'laser');
+          return;
+        }
+        continue;
+      }
+
+      // Espinhos: qualquer contato (inclusive pousar em cima) dá knockback.
+      if (b.hazard) {
+        if (ch.pos.y < top - yPad + 0.06 && ch.pos.y + bodyH > bottom + yPad + 0.01) {
+          hitHazard(ch, wall, b);
+        }
+        continue;
+      }
+
+      // Pad de impulso: encostar lança o corpo para cima com a mola e devolve
+      // o dash aéreo. O cooldown evita re-trigger a cada passo do passo fixo
+      // (o pad tem 1,6 m de profundidade e a parede anda ~0,05 m por passo).
+      if (b.bounce) {
+        if (yOverlap && ch.bounceCd <= 0) {
+          ch.bounceCd = 0.25;
+          ch.vel.y = P.jump * 1.58;
+          ch.grounded = false;
+          ch.coyote = 0;
+          ch.dashUsed = false;
+
+          const at = new THREE.Vector3(ch.pos.x, ch.pos.y + 0.35, ch.pos.z);
+          fx.burst(at, 0x1de9b6, 12, {
+            speed: 4.5,
+            up: 7,
+            life: 0.45,
+            size: 0.1,
+            glow: true
+          });
+
+          if (ch.isPlayer) {
+            audio.bounce();
+            state.fovKick = Math.max(state.fovKick, 2.2);
+          } else if (player.alive && ch.pos.distanceTo(player.pos) < 14) {
+            audio.bounce(0.35);
+          }
+        }
+        continue;
+      }
+
+      if (yOverlap && ch.dashTime > 0 && b.breakable) {
+        breakBox(wall, b, ch);
+        continue;
+      }
+
+      // Pousar em cima do bloco.
+      if (ch.vel.y <= 0.01 && ch.prevY >= top - 0.04 && ch.pos.y <= top + 0.03) {
+        ch.pos.y = top;
+        ch.vel.y = 0;
+        grounded = true;
+        carried = Math.max(carried, wall.speed);
+        continue;
+      }
+
+      if (yOverlap) {
+        // Depenetração pelo eixo de menor penetração. Bater de frente tem penZ
+        // pequeno e resolve em Z, como sempre. Raspar a quina tem penX pequeno e
+        // resolve em X: a posição sai pela lateral e a velocidade em Z fica
+        // intacta — atrito zero no contato lateral, então o corpo desliza pela
+        // quina sem frear (side clutch) em vez de ser jogado para trás.
+        const penX = hw + r - Math.abs(ch.pos.x - bx);
+        const penZ = hd + r - Math.abs(ch.pos.z - bz);
+
+        if (penX < penZ) {
+          const side = ch.pos.x >= bx ? 1 : -1;
+          ch.pos.x = bx + side * (hw + r);
+          // Só cancela o componente que entra no bloco; o que sai continua.
+          if (ch.vel.x * side < 0) ch.vel.x = 0;
+        } else {
+          if (ch.isPlayer && ch.bumpCd <= 0) {
+            const closing = Math.abs(ch.vel.z - wall.speed);
+            if (closing > 4) {
+              ch.bumpCd = 0.4;
+              const force = Math.min(1, (closing - 4) / 12);
+              state.shake = Math.max(state.shake, 0.16 + force * 0.34);
+              state.fovKick = Math.max(state.fovKick, 1.4 + force * 2);
+              audio.bump();
+              fx.dust(ch.pos, 3, 0x9fd8ff);
+            }
+          }
+          if (ch.pos.z >= bz) {
+            ch.pos.z = bz + hd + r;
+            ch.vel.z = Math.max(ch.vel.z, wall.speed);
+          } else {
+            ch.pos.z = bz - hd - r;
+            ch.vel.z = Math.min(ch.vel.z, wall.speed);
+          }
+        }
+      }
+    }
+  }
+
+  if (carried > 0) ch.pos.z += carried * h;
+
+  // Plataforma: só há chão dentro dos limites.
+  if (Math.abs(ch.pos.x) <= ARENA.halfW && Math.abs(ch.pos.z) <= ARENA.halfL) {
+    if (ch.pos.y <= 0) {
+      ch.pos.y = 0;
+      if (ch.vel.y < 0) ch.vel.y = 0;
+      grounded = true;
+    }
+  }
+
+  // Cerca de laser lateral: encostar nas bordas esquerda/direita elimina na
+  // hora. O corpo encosta no plano quando o centro chega a um raio da borda;
+  // acima dos feixes passa. Fundo e traseira não têm cerca — ali é queda.
+  if (ch.pos.y < 1.32 && Math.abs(ch.pos.x) > ARENA.halfW - r) {
+    eliminate(ch, 'fence');
+    return;
+  }
+
+  if (grounded) {
+    if (!ch.grounded && ch.isPlayer && ch.vel.y <= 0) {
+      // aterrissagem
+      audio.land();
+      fx.dust(ch.pos, 6);
+    }
+    ch.grounded = true;
+    ch.coyote = P.coyote;
+    ch.dashUsed = false;
+
+    // Pulo bufferizado dispara já no quadro da aterrissagem.
+    if (ch.jumpBuffer > 0 && ch.stun <= 0 && ch.dashTime <= 0) {
+      tryJump(ch);
+    }
+  } else {
+    ch.grounded = false;
+    ch.coyote = Math.max(0, ch.coyote - h);
+  }
+
+  ch.runSpeed = Math.hypot(ch.vel.x, ch.vel.z);
+  if (ch.runSpeed > 0.45) {
+    ch.facing = Math.atan2(-ch.vel.x, -ch.vel.z);
+  }
+
+  if (ch.pos.y < PHYS.killY) {
+    eliminate(ch);
+  }
+}
+
+// Colisão jogador x bots e bot x bot. Separa os corpos e converte o dash em
+// empurrão: quem está em dash tem "peso" e arremessa o outro para o lado.
+function resolveCharacterCollisions() {
+  const C = PHYS.collide;
+
+  for (let i = 0; i < characters.length; i++) {
+    const a = characters[i];
+    if (!a.alive) continue;
+
+    for (let j = i + 1; j < characters.length; j++) {
+      const b = characters[j];
+      if (!b.alive) continue;
+      if (Math.abs(b.pos.y - a.pos.y) > 1.05) continue;
+
+      // Soma dos raios reais de cada corpo; C.gap continua sendo a folga.
+      const minDist =
+        (a.isPlayer ? PHYS.player.radius : PHYS.bot.radius) +
+        (b.isPlayer ? PHYS.player.radius : PHYS.bot.radius) +
+        C.gap;
+
+      const dx = b.pos.x - a.pos.x;
+      const dz = b.pos.z - a.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= minDist * minDist) continue;
+
+      let d = Math.sqrt(d2);
+      let nx;
+      let nz;
+      if (d < 1e-4) {
+        const angle = Math.random() * Math.PI * 2;
+        nx = Math.cos(angle);
+        nz = Math.sin(angle);
+        d = 0;
+      } else {
+        nx = dx / d;
+        nz = dz / d;
+      }
+
+      const overlap = minDist - d;
+      const aDash = a.dashTime > 0;
+      const bDash = b.dashTime > 0;
+      const aShare = aDash && !bDash ? 0.16 : bDash && !aDash ? 0.84 : 0.5;
+      const bShare = 1 - aShare;
+
+      a.pos.x -= nx * overlap * aShare;
+      a.pos.z -= nz * overlap * aShare;
+      b.pos.x += nx * overlap * bShare;
+      b.pos.z += nz * overlap * bShare;
+
+      const impulse = aDash !== bDash ? C.dashImpulse : C.normalImpulse;
+      a.vel.x -= nx * impulse * aShare;
+      a.vel.z -= nz * impulse * aShare;
+      b.vel.x += nx * impulse * bShare;
+      b.vel.z += nz * impulse * bShare;
+
+      if (aDash !== bDash) {
+        const victim = aDash ? b : a;
+        const dasher = aDash ? a : b;
+        victim.vel.y = Math.max(victim.vel.y, 1.6);
+        victim.grounded = false;
+        if (victim.isPlayer || dasher.isPlayer) {
+          state.shake = Math.max(state.shake, 0.2);
+          state.fovKick = Math.max(state.fovKick, 1.2);
+        }
+        if (dasher.isPlayer && dasher.bumpCd <= 0) {
+          dasher.bumpCd = 0.25;
+          audio.bump(0.45);
+        }
+        fx.burst(new THREE.Vector3(victim.pos.x, victim.pos.y + 0.6, victim.pos.z), victim.color, 5, {
+          speed: 3.4,
+          up: 3,
+          life: 0.35,
+          size: 0.1,
+          glow: true
+        });
+      }
+    }
+  }
+}
+
+// ───────────────────────────── IA dos bots ─────────────────────────────
+function findSafeX(px, pz, r, bot) {
+  let bestX = px;
+  let bestScore = Infinity;
+
+  for (let x = -ARENA.halfW + 0.75; x <= ARENA.halfW - 0.75; x += 0.55) {
+    let blocked = false;
+    for (const wall of walls) {
+      const wz = wall.group.position.z;
+      if (wz > pz + 2.5 || wz < pz - 8) continue;
+      for (const b of wall.boxes) {
+        if (b.broken || b.laser) continue;
+        if (b.hazard) {
+          // Espinho é sempre evitado na escolha de faixa quando existe vão
+          // livre; o pulo fica como plano B para quem escolheu mal.
+          const hTop = b.y + b.h / 2;
+          if (hTop > 0.5 && Math.abs(x - b.x) < b.w / 2 + r + 0.1) {
+            blocked = true;
+            break;
+          }
+          continue;
+        }
+        if (b.breakable) {
+          // Bloco dourado é passável para quem confia no dash; bots fracos
+          // tratam como parede e, em onda rápida, às vezes esquecem de quebrar.
+          const canBreak = bot.dashSkill >= 0.34 && !(wall.speed > 18 && bot.dashSkill < 0.62);
+          if (!canBreak) {
+            blocked = true;
+            break;
+          }
+          continue;
+        }
+        // Pad de impulso: passagem válida. O próprio contato lança o bot acima
+        // da parede alta que vem atrás.
+        if (b.bounce) continue;
+        const top = b.y + b.h / 2;
+        if (top < 1.1) continue;
+        if (Math.abs(x - b.x) < b.w / 2 + r + 0.12) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) break;
+    }
+    if (blocked) continue;
+
+    const score = Math.abs(x - px) + Math.abs(x - bot.preferredX) * 0.22;
+    if (score < bestScore) {
+      bestScore = score;
+      bestX = x;
+    }
+  }
+
+  // Erro natural: bot com pouca perícia escolhe um vão pior.
+  if (Math.random() > bot.skill) {
+    bestX += (Math.random() * 2 - 1) * 1.6;
+    bestX = Math.max(-ARENA.halfW + 0.75, Math.min(ARENA.halfW - 0.75, bestX));
+  }
+  return bestX;
+}
+
+function decideBot(bot, dec) {
+  dec.mx = 0;
+  dec.mz = 0;
+  dec.jump = false;
+  dec.dash = false;
+  dec.dx = 0;
+  dec.dz = -1;
+
+  const px = bot.pos.x;
+  const pz = bot.pos.z;
+  const r = PHYS.bot.radius + 0.1;
+
+  let threat = null;
+  let threatGap = Infinity;
+
+  for (const wall of walls) {
+    const wz = wall.group.position.z;
+    if (wz > pz + 2.5 || wz < pz - 12) continue;
+    for (const b of wall.boxes) {
+      if (b.broken) continue;
+      if (Math.abs(px - b.x) > b.w / 2 + r + 0.5) continue;
+      const bz = wz + b.z;
+      const gap = pz - (bz + b.d / 2);
+      if (gap < -2.0 || gap > 9) continue;
+      if (gap < threatGap) {
+        threatGap = gap;
+        threat = { b, bz, wall };
+      }
+    }
+  }
+
+  const zHome = 1.5 + (bot.index % 5) * 1.5;
+  if (!threat || threatGap > 4.5) {
+    if (pz > zHome + 1) dec.mz = -1;
+    else if (pz < zHome - 2.5) dec.mz = 0.6;
+  } else if (pz > ARENA.halfL - 4) {
+    // Perto da borda traseira só resta correr para dentro da arena.
+    dec.mz = -1;
+  } else {
+    // Com ameaça à vista, segura a posição: andar contra a parede dobra a
+    // velocidade de aproximação e estraga o tempo do pulo.
+    dec.mz = 0;
+  }
+
+  const safeX = threat ? findSafeX(px, pz, r, bot) : px;
+  dec.mx = Math.max(-1, Math.min(1, (safeX - px) * 1.8));
+
+  if (!threat) return;
+
+  const b = threat.b;
+  const roll = Math.random();
+
+  if (b.laser) {
+    // Laser oscilante: usa a altura atual da caixa. Se o fundo já passou da
+    // altura do corpo (~1.15), passa por baixo de pé; se está baixo, pula.
+    const laserBottom = b.y - b.h / 2;
+    if (laserBottom > 1.15) return;
+    if (threatGap < 2.5 && threatGap > -0.5 && bot.grounded && roll < bot.skill) {
+      dec.jump = true;
+    }
+    return;
+  }
+
+  if (b.kind === 'holeBottom') {
+    if (threatGap < 3.9 && threatGap > 1.2 && bot.grounded && roll < 0.4 + bot.skill * 0.55) {
+      dec.jump = true;
+    } else if (!bot.grounded && bot.dashCd <= 0 && threatGap < 1.1 && roll < bot.skill) {
+      dec.dash = true;
+      dec.dx = 0;
+      dec.dz = -1;
+    }
+    return;
+  }
+
+  if (b.breakable) {
+    const speedFactor = Math.min(1, threat.wall.speed / WAVE.maxSpeed);
+    const chance = bot.dashSkill * (1 - speedFactor * bot.dashRisk);
+    if (threatGap < 2.9 && threatGap > -0.1 && bot.dashCd <= 0 && roll < chance) {
+      dec.dash = true;
+      dec.dx = 0;
+      dec.dz = -1;
+    }
+    return;
+  }
+
+  if (b.hazard) {
+    const top = b.y + b.h / 2;
+    // Espinho baixo se pula; o ponto do pulo vem do tempo de subida até
+    // passar da altura do bloco, não de um número fixo. Espinho alto é
+    // parede: só resta trocar de faixa (tratado em findSafeX).
+    if (top <= 1.25) {
+      // Janela útil do pulo: subir até passar da altura do espinho antes do
+      // contato. O 1.0 de folga cobre a latência de reação do bot.
+      const lead = 0.11 * threat.wall.speed + 1.0;
+      const jitter = bot.jumpError * (Math.random() * 2 - 1);
+      if (threatGap < lead + jitter && threatGap > -0.15 && bot.grounded) {
+        dec.jump = true;
+      }
+    }
+    return;
+  }
+
+  // Pad de impulso: o contato já lança o bot; pular antes dele só tira o corpo
+  // de cima do pad e deixa a parede alta atrás intacta. A faixa fica onde está.
+  if (b.bounce) return;
+
+  const top = b.y + b.h / 2;
+  if (top <= 1.2) {
+    const lead = 2.5 + bot.jumpError * (Math.random() * 2 - 1);
+    if (threatGap < lead && threatGap > -0.4 && bot.grounded && roll < 0.5 + bot.skill * 0.5) {
+      dec.jump = true;
+    }
+  }
+}
+
+function botIntent(bot, h) {
+  bot.aiTimer -= h;
+  if (bot.aiTimer <= 0) {
+    bot.aiTimer = bot.reaction * (0.75 + Math.random() * 0.55);
+    decideBot(bot, bot.dec);
+  }
+  return bot.dec;
+}
+
+// ───────────────────────────── Spawner ─────────────────────────────
+function triggerWaveFlash() {
+  ui.flash.style.setProperty('--wave-color', WAVE_FLASH[(state.wave - 1) % WAVE_FLASH.length]);
+  ui.flash.classList.remove('pulse');
+  void ui.flash.offsetWidth;
+  ui.flash.classList.add('pulse');
+  state.fovKick = Math.max(state.fovKick, 3.2);
+}
+
+function spawnPattern() {
+  const name = pickPattern(state.wave, Math.random);
+  const data = buildPattern(name, state.wave, Math.random);
+  const pace = wavePace(state.wave);
+  const base = Math.min(
+    WAVE.maxSpeed,
+    (WAVE.baseSpeed + (state.wave - 1) * WAVE.speedPerWave) * pace.speedFactor
+  );
+  const wall = createWall(data, base * data.speedMult);
+  walls.push(wall);
+
+  state.spawnIndex += 1;
+  const nextWave = Math.floor(state.spawnIndex / WAVE.perWave) + 1;
+  if (nextWave > state.wave) {
+    state.wave = nextWave;
+    audio.wave();
+    triggerWaveFlash();
+
+    // Skin nova: a onda bateu exatamente o unlockWave de uma skin que o
+    // recorde anterior ainda não cobria.
+    const unlocked = PLAYER_SKINS.find(
+      (skin) => skin.unlockWave === state.wave && skin.unlockWave > state.bestWave
+    );
+    showToast(unlocked ? `NOVA SKIN: ${unlocked.name}` : `ONDA ${state.wave}`, 'wave');
+  }
+
+  // O intervalo usa a onda já atualizada, como no spawner original.
+  const gapPace = wavePace(state.wave);
+  const gap = Math.max(
+    WAVE.minGap,
+    (WAVE.baseGap - (state.wave - 1) * WAVE.gapPerWave) * gapPace.gapFactor
+  );
+  state.spawnTimer = gap * (0.85 + Math.random() * 0.3);
+}
+
+// ───────────────────────────── Input ─────────────────────────────
+const keys = new Set();
+
+// Stick virtual: mx/mz normalizados em -1..1. Fica zerado no desktop, onde
+// não há ponteiro grosso, e não interfere em nada do teclado.
+const touch = { mx: 0, mz: 0, active: false };
+
+// Preenchido pelo setupTouchControls quando o joystick existe no DOM. O pause
+// por rotação usa isto para soltar o dedo que estiver no stick.
+let resetTouchStick = () => {};
+
+// ───────────────────────────── Mobile: paisagem ─────────────────────────────
+// Em touch, tocar em JOGAR também é o gesto que autoriza a tela cheia. O
+// Chrome Android só aceita orientation.lock() com o documento em fullscreen;
+// quando alguma das duas APIs não existe (iOS Safari, webview), o overlay de
+// retrato assume e segura a partida. As media queries aqui são exatamente as
+// mesmas do CSS, então o jogo e o overlay nunca discordam.
+const coarsePointer = window.matchMedia('(pointer: coarse)');
+const portraitViewport = window.matchMedia('(orientation: portrait)');
+
+// Leitura por função para o gate poder ser exercitado na verificação headless
+// (o objeto continua exposto na API de depuração). Em produção é o mesmo
+// matchMedia do CSS.
+const mediaGate = {
+  coarse: () => window.matchMedia('(pointer: coarse)').matches,
+  portrait: () => window.matchMedia('(orientation: portrait)').matches
+};
+
+let rotatePause = false;
+let rotatePrevMode = 'playing';
+
+function lockLandscape() {
+  const so = screen.orientation;
+  if (!so || typeof so.lock !== 'function') return;
+  so.lock('landscape').catch(() => {
+    /* lock negado (sem fullscreen ou navegador sem suporte): cai no overlay */
+  });
+}
+
+async function enterImmersiveMode() {
+  if (!mediaGate.coarse()) return;
+  const el = document.documentElement;
+  try {
+    if (!document.fullscreenElement && typeof el.requestFullscreen === 'function') {
+      await el.requestFullscreen({ navigationUI: 'hide' });
+    }
+  } catch {
+    /* iOS recusa fullscreen de elemento: o lock falha em seguida e o overlay cobre */
+  }
+  lockLandscape();
+}
+
+// Retrato em touch congela a simulação e devolve o modo anterior ao voltar
+// para paisagem. Pausa manual (ESC) é preservada: só o pause da rotação volta.
+function syncRotationPause() {
+  if (mediaGate.coarse() && mediaGate.portrait()) {
+    if (rotatePause) return;
+    if (state.mode !== 'playing' && state.mode !== 'dying') return;
+    rotatePrevMode = state.mode;
+    rotatePause = true;
+    state.mode = 'paused';
+    showScreen(null);
+    keys.clear();
+    resetTouchStick();
+    return;
+  }
+  if (!rotatePause) return;
+  rotatePause = false;
+  if (state.mode === 'paused') {
+    state.mode = rotatePrevMode;
+    showScreen(null);
+  }
+  rotatePrevMode = 'playing';
+}
+
+portraitViewport.addEventListener('change', syncRotationPause);
+coarsePointer.addEventListener('change', syncRotationPause);
+
+// Sair e voltar de fullscreen derruba o lock em alguns navegadores.
+document.addEventListener('fullscreenchange', () => {
+  if (document.fullscreenElement && mediaGate.coarse()) lockLandscape();
+});
+
+// Campos de texto do mini-player (busca do YouTube) consomem o teclado:
+// nenhum atalho ou movimento do jogo dispara enquanto o usuário digita.
+function isMusicTextField(target) {
+  if (!(target instanceof Element) || !target.closest('#music-panel')) return false;
+  if (target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLInputElement) {
+    return !['range', 'button', 'checkbox', 'radio', 'submit', 'reset'].includes(target.type);
+  }
+  return target.isContentEditable;
+}
+
+function moveDir() {
+  let mx =
+    (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
+    (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  let mz =
+    (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) -
+    (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
+  if (touch.active) {
+    mx += touch.mx;
+    mz += touch.mz;
+    const len = Math.hypot(mx, mz);
+    if (len > 1) {
+      mx /= len;
+      mz /= len;
+    }
+  }
+  return { mx, mz };
+}
+
+function playerIntent() {
+  const d = moveDir();
+  return { mx: d.mx, mz: d.mz, jump: false, dash: false, dx: d.mx, dz: d.mz };
+}
+
+// Tempo estimado até o chão da plataforma. Usado só para decidir entre buffer
+// de pulo e dash quando o Espaço é apertado já na descida.
+function predictedGroundTime(ch) {
+  if (ch.vel.y >= 0) return Infinity;
+  if (Math.abs(ch.pos.x) > ARENA.halfW || Math.abs(ch.pos.z) > ARENA.halfL) return Infinity;
+  const g = PHYS.gravity * PHYS.fallMultiplier;
+  const disc = ch.vel.y * ch.vel.y - 2 * g * ch.pos.y;
+  if (disc < 0) return Infinity;
+  return (-ch.vel.y - Math.sqrt(disc)) / g;
+}
+
+function playerSpace() {
+  if (state.mode !== 'playing' || !player.alive) return;
+  audio.init();
+  // O input fica registrado por 0,1 s: se o chão chegar nesse intervalo, o
+  // pulo sai no mesmo quadro da aterrissagem.
+  player.jumpBuffer = PHYS.player.jumpBuffer;
+  if (player.grounded || player.coyote > 0) {
+    tryJump(player);
+    return;
+  }
+  // Prestes a aterrissar: prioriza o pulo bufferizado em vez de gastar o dash.
+  if (predictedGroundTime(player) <= PHYS.player.jumpBuffer) return;
+  const d = moveDir();
+  tryDash(player, d.mx, d.mz);
+}
+
+function playerDashKey() {
+  if (state.mode !== 'playing' || !player.alive) return;
+  audio.init();
+  const d = moveDir();
+  tryDash(player, d.mx, d.mz);
+}
+
+function toggleMute() {
+  audio.init();
+  const muted = audio.toggleMute();
+  ui.mute.textContent = muted ? 'SOM OFF' : 'SOM ON';
+  ui.mute.classList.toggle('off', muted);
+}
+
+function togglePause() {
+  // Retrato em touch: o overlay de rotação manda no pause; um ESC de teclado
+  // físico não pode despausar a partida por baixo dele.
+  if (rotatePause) return;
+  if (state.mode === 'playing') {
+    state.mode = 'paused';
+    showScreen('pause');
+    audio.ui();
+  } else if (state.mode === 'paused') {
+    state.mode = 'playing';
+    showScreen(null);
+    audio.ui();
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  const code = e.code;
+  // Digitando no mini-player: WASD, Espaço, setas, P, M e R ficam com o campo.
+  if (isMusicTextField(e.target)) return;
+  // Slider de volume focado: as setas ajustam o slider em vez de mover o bean.
+  if (e.target instanceof HTMLInputElement && e.target.type === 'range' && code.startsWith('Arrow')) {
+    return;
+  }
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+    e.preventDefault();
+  }
+  if (e.repeat) return;
+
+  if (code === 'Space') {
+    playerSpace();
+    return;
+  }
+  if (code === 'ShiftLeft' || code === 'ShiftRight') {
+    playerDashKey();
+    return;
+  }
+  if (code === 'KeyM') {
+    toggleMute();
+    return;
+  }
+  if (code === 'Escape' || code === 'KeyP') {
+    togglePause();
+    return;
+  }
+  if (code === 'KeyR') {
+    if (state.mode === 'dead' || state.mode === 'win') startGame();
+    return;
+  }
+
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+    keys.add(code);
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+});
+
+// Ao entrar num campo de texto, solta as teclas que estavam pressionadas para
+// o bean não continuar andando enquanto o usuário digita.
+document.addEventListener('focusin', (e) => {
+  if (isMusicTextField(e.target)) keys.clear();
+});
+
+window.addEventListener('blur', () => keys.clear());
+
+// Perder o foco com a run rolando matava o jogador sem ele ver. Pausa ao
+// trocar de janela ou esconder a aba; o mini-player do YouTube não pausa,
+// porque o documento continua com foco quando o clique cai no iframe.
+let focusPauseTimer = 0;
+
+function pauseForFocusLoss() {
+  clearTimeout(focusPauseTimer);
+  focusPauseTimer = setTimeout(() => {
+    if (state.mode !== 'playing') return;
+    if (!document.hidden && document.hasFocus()) return;
+    togglePause();
+  }, 320);
+}
+
+window.addEventListener('blur', () => {
+  keys.clear();
+  pauseForFocusLoss();
+});
+
+window.addEventListener('focus', () => clearTimeout(focusPauseTimer));
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    keys.clear();
+    pauseForFocusLoss();
+  } else {
+    clearTimeout(focusPauseTimer);
+  }
+});
+
+canvas.addEventListener('pointerdown', (e) => {
+  // No touch o dash sai do botão único; clique de mouse segue como atalho.
+  if (e.pointerType === 'mouse' && e.button === 0) playerDashKey();
+});
+
+// ───────────────────────────── Touch ─────────────────────────────
+// Joystick à esquerda e um botão único à direita que repete o Espaço: pula no
+// chão/coyote e dá dash no ar. O CSS só mostra o bloco em telas com pointer:
+// coarse, então no desktop nada disto aparece.
+function setupTouchControls() {
+  const zone = document.getElementById('touch-zone-left');
+  const stick = document.getElementById('touch-stick');
+  const knob = document.getElementById('touch-knob');
+  const jumpBtn = document.getElementById('touch-jump');
+  if (!zone || !stick || !knob || !jumpBtn) return;
+
+  const RADIUS = 46;
+  let pointerId = null;
+  let originX = 0;
+  let originY = 0;
+
+  const apply = (dx, dy) => {
+    const len = Math.hypot(dx, dy);
+    const clamp = len > RADIUS ? RADIUS / len : 1;
+    const nx = (dx * clamp) / RADIUS;
+    const ny = (dy * clamp) / RADIUS;
+    touch.mx = nx;
+    touch.mz = ny;
+    touch.active = true;
+    knob.style.transform = `translate(calc(-50% + ${nx * RADIUS}px), calc(-50% + ${ny * RADIUS}px))`;
+  };
+
+  // Stick nasce no ponto exato do toque: o CSS centraliza o anel nessa
+  // coordenada com translate(-50%, -50%).
+  const show = (x, y) => {
+    stick.style.left = `${x}px`;
+    stick.style.top = `${y}px`;
+    stick.style.opacity = '1';
+  };
+
+  const reset = () => {
+    pointerId = null;
+    touch.mx = 0;
+    touch.mz = 0;
+    touch.active = false;
+    knob.style.transform = 'translate(-50%, -50%)';
+    stick.style.opacity = '0';
+  };
+
+  zone.addEventListener('pointerdown', (event) => {
+    if (pointerId !== null) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    pointerId = event.pointerId;
+    try {
+      zone.setPointerCapture(pointerId);
+    } catch {
+      /* ponteiro sintético ou captura indisponível: o fluxo segue sem captura */
+    }
+    originX = event.clientX;
+    originY = event.clientY;
+    show(originX, originY);
+    apply(0, 0);
+  });
+
+  zone.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== pointerId) return;
+    event.preventDefault();
+    apply(event.clientX - originX, event.clientY - originY);
+  });
+
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    zone.addEventListener(type, (event) => {
+      if (event.pointerId !== pointerId) return;
+      reset();
+    });
+  }
+
+  const bindPress = (node, fn) => {
+    node.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      fn();
+    });
+  };
+
+  resetTouchStick = reset;
+  // Mesma entrada do Espaço: pulo no chão/coyote, dash quando está no ar.
+  bindPress(jumpBtn, playerSpace);
+}
+
+// ───────────────────────────── Fluxo de jogo ─────────────────────────────
+function resetGame() {
+  for (const wall of walls) disposeWall(wall);
+  walls.length = 0;
+  fx.clear();
+
+  state.time = 0;
+  state.wave = 1;
+  state.spawnIndex = 0;
+  state.spawnTimer = WAVE.firstDelay;
+  state.winTimer = 0;
+  state.deadTimer = 0;
+  state.deadReason = '';
+  state.endless = false;
+  state.shake = 0;
+  state.fovKick = 0;
+  state.deaths.length = 0;
+  state.breakCombo = 0;
+  state.comboTimer = 0;
+  if (ui.killFeed) ui.killFeed.textContent = '';
+  ui.flash.classList.remove('pulse');
+
+  placeCharacter(player, 0, 9);
+  player.skill = 1;
+
+  const used = [{ x: 0, z: 9 }];
+  for (const bot of bots) {
+    let x = 0;
+    let z = 0;
+    for (let tries = 0; tries < 50; tries++) {
+      x = (Math.random() * 2 - 1) * 8.8;
+      z = -3 + Math.random() * 17;
+      if (used.every((p) => (p.x - x) ** 2 + (p.z - z) ** 2 > 2.4)) break;
+    }
+    used.push({ x, z });
+    placeCharacter(bot, x, z);
+
+    // Três faixas de perícia: novatos que erram tempo e esquecem o dash,
+    // intermediários estáveis e veteranos que leem a parede cedo.
+    const tier = Math.random();
+    const skill = tier < 0.24
+      ? 0.3 + Math.random() * 0.14
+      : tier < 0.72
+        ? 0.48 + Math.random() * 0.2
+        : 0.73 + Math.random() * 0.21;
+    bot.skill = skill;
+    bot.dashSkill = Math.max(0.15, Math.min(0.98, skill + (Math.random() * 0.24 - 0.12)));
+    bot.dashRisk = 0.12 + Math.random() * 0.5;
+    bot.jumpLead = 2.1 + Math.random() * 0.9;
+    bot.jumpError = 0.18 + (1 - skill) * 0.8;
+    bot.reaction = 0.055 + (1 - skill) * 0.11 + Math.random() * 0.035;
+    bot.preferredX = (Math.random() * 2 - 1) * 6;
+  }
+
+  updateHud();
+}
+
+function startGame() {
+  // Gesto do toque em JOGAR: tela cheia e lock de paisagem. Sem suporte, o
+  // overlay de retrato segura o jogo até o aparelho deitar.
+  void enterImmersiveMode();
+  audio.init();
+  audio.ui();
+  resetGame();
+  state.mode = 'playing';
+  acc = 0;
+  showScreen(null);
+  syncRotationPause();
+  updateHud();
+  showToast('SOBREVIVA', 'wave');
+}
+
+// ───────────────────────────── Demo do menu ─────────────────────────────
+// Menu: os bots correm no fundo da plataforma contra ondas lentas, com a mesma
+// física e a mesma IA da partida. Sem áudio de colisão, sem kill feed, sem game
+// over e sem tocar no recorde. O bean do jogador fica no centro como vitrine da
+// skin, fora da faixa da demo: nada passa de DEMO.zFloor.
+const DEMO = {
+  zHome: -9.5,
+  zFloor: -4.2,
+  despawnZ: -4.4,
+  speedScale: 0.5,
+  firstDelay: 1.2,
+  gapMin: 2.4,
+  gapMax: 3.6,
+  waveMax: 9
+};
+
+const demo = { timer: DEMO.firstDelay, spawnIndex: 0, wave: 1, clock: 0 };
+
+function demoHomeZ(bot) {
+  return DEMO.zHome - (bot.index % 4) * 2.1;
+}
+
+function resetDemo() {
+  for (const wall of walls) disposeWall(wall);
+  walls.length = 0;
+  fx.clear();
+
+  demo.timer = DEMO.firstDelay;
+  demo.spawnIndex = 0;
+  demo.wave = 1;
+  demo.clock = 0;
+
+  placeCharacter(player, 0, 0);
+  player.skill = 1;
+
+  bots.forEach((bot, i) => {
+    placeCharacter(bot, ((i % 5) - 2) * 3.2 + (Math.random() * 2 - 1) * 0.8, demoHomeZ(bot));
+    bot.aiTimer = 0;
+    bot.preferredX = (Math.random() * 2 - 1) * 6;
+    bot.skill = 0.55 + Math.random() * 0.35;
+    bot.dashSkill = 0.5 + Math.random() * 0.45;
+    bot.dashRisk = 0.15 + Math.random() * 0.3;
+    bot.jumpError = 0.2;
+    bot.reaction = 0.08;
+  });
+}
+
+function demoSpawn() {
+  const wave = demo.wave;
+  const name = pickPattern(wave, Math.random);
+  const data = buildPattern(name, wave, Math.random);
+  const base =
+    Math.min(WAVE.maxSpeed, WAVE.baseSpeed + (wave - 1) * WAVE.speedPerWave) * DEMO.speedScale;
+  const wall = createWall(data, base * data.speedMult);
+  walls.push(wall);
+
+  demo.spawnIndex += 1;
+  demo.wave = Math.min(DEMO.waveMax, 1 + Math.floor(demo.spawnIndex / 2));
+  demo.timer = DEMO.gapMin + Math.random() * (DEMO.gapMax - DEMO.gapMin);
+}
+
+function menuUpdate(h) {
+  demo.timer -= h;
+  demo.clock += h;
+  if (demo.timer <= 0) demoSpawn();
+
+  updateMovingBoxes(demo.clock);
+
+  for (const bot of bots) {
+    if (bot.alive) {
+      const intent = botIntent(bot, h);
+      // Mesmo entra-e-sai da partida, preso na faixa de trás do menu.
+      const home = demoHomeZ(bot);
+      if (bot.pos.z > home + 1) intent.mz = -1;
+      else if (bot.pos.z < home - 2.6) intent.mz = 0.6;
+
+      simulateCharacter(bot, h, intent);
+
+      // Parede invisível: nada cruza a frente do bean do menu.
+      if (bot.pos.z > DEMO.zFloor) {
+        bot.pos.z = DEMO.zFloor;
+        if (bot.vel.z > 0) bot.vel.z = 0;
+      }
+    } else {
+      updateDead(bot, h);
+      if (bot.deadTimer > 1.2) {
+        placeCharacter(bot, (Math.random() * 2 - 1) * 8.2, demoHomeZ(bot));
+      }
+    }
+  }
+
+  resolveCharacterCollisions();
+
+  for (let i = walls.length - 1; i >= 0; i--) {
+    const wall = walls[i];
+    wall.group.position.z += wall.speed * h;
+    if (wall.group.position.z > DEMO.despawnZ) {
+      disposeWall(wall);
+      walls.splice(i, 1);
+    }
+  }
+}
+
+function showDead() {
+  state.mode = 'dead';
+  saveBest();
+  ui.deadReason.textContent = state.deadReason;
+  ui.deadWave.textContent = String(state.wave);
+  ui.deadTime.textContent = fmt(state.time);
+  ui.deadBest.textContent = fmt(state.bestTime);
+  showScreen('dead');
+}
+
+function showWin() {
+  state.mode = 'win';
+  saveBest();
+  audio.victory();
+  ui.winWave.textContent = String(state.wave);
+  ui.winTime.textContent = fmt(state.time);
+  ui.winBest.textContent = fmt(state.bestTime);
+  showScreen('win');
+}
+
+function continueEndless() {
+  audio.ui();
+  state.endless = true;
+  state.mode = 'playing';
+  state.winTimer = 0;
+  state.spawnTimer = Math.min(state.spawnTimer, 1.4);
+  showScreen(null);
+  showToast('MODO INFINITO', 'wave');
+}
+
+document.getElementById('btn-play').addEventListener('click', startGame);
+document.getElementById('btn-resume').addEventListener('click', togglePause);
+document.getElementById('btn-endless').addEventListener('click', continueEndless);
+document.getElementById('btn-again').addEventListener('click', startGame);
+document.getElementById('btn-retry').addEventListener('click', startGame);
+document.getElementById('btn-quality').addEventListener('click', cycleQuality);
+
+// ───────────────────────────── Passo fixo ─────────────────────────────
+// Blocos móveis: posição derivada do tempo de simulação, não acumulada. A
+// caixa lógica b continua sendo a fonte para física e IA; o mesh só copia
+// b.x/b.y em updateVisuals. baseX/baseY ficam salvos na primeira iteração.
+function updateMovingBoxes(time = state.time) {
+  for (const wall of walls) {
+    for (const b of wall.boxes) {
+      if (!b.moveX && !b.moveY) continue;
+      if (b.baseX === undefined) {
+        b.baseX = b.x;
+        b.baseY = b.y;
+      }
+      const s = Math.sin(time * b.moveSpeed + b.movePhase);
+      if (b.moveX) b.x = b.baseX + s * b.moveX;
+      if (b.moveY) b.y = b.baseY + s * b.moveY;
+    }
+  }
+}
+
+function fixedUpdate(h) {
+  const running = state.mode === 'playing' || state.mode === 'dying';
+  if (!running) return;
+
+  if (state.mode === 'playing') {
+    state.time += h;
+
+    // Combo de quebra: 3.2 s sem quebrar zera a sequência.
+    if (state.comboTimer > 0) {
+      state.comboTimer -= h;
+      // Tolerância de 1e-9: 384 passos de 1/120 s fecham 3.2 s com resíduo
+      // de ponto flutuante; sem isso o combo só zeraria no passo seguinte.
+      if (state.comboTimer <= 1e-9) {
+        state.comboTimer = 0;
+        state.breakCombo = 0;
+      }
+    }
+
+    state.spawnTimer -= h;
+    if (state.spawnTimer <= 0) spawnPattern();
+
+    updateMovingBoxes();
+
+    simulateCharacter(player, h, state.autoplay ? botIntent(player, h) : playerIntent());
+
+    for (const bot of bots) {
+      if (bot.alive) simulateCharacter(bot, h, botIntent(bot, h));
+      else updateDead(bot, h);
+    }
+
+    resolveCharacterCollisions();
+
+    if (state.winTimer > 0) {
+      state.winTimer -= h;
+      if (state.winTimer <= 0) showWin();
+    }
+  } else {
+    // Jogador eliminado: mundo continua por um instante enquanto ele cai.
+    updateMovingBoxes();
+    updateDead(player, h);
+    for (const bot of bots) {
+      if (bot.alive) simulateCharacter(bot, h, botIntent(bot, h));
+      else updateDead(bot, h);
+    }
+    resolveCharacterCollisions();
+    state.deadTimer -= h;
+    if (state.deadTimer <= 0) showDead();
+  }
+
+  for (let i = walls.length - 1; i >= 0; i--) {
+    const wall = walls[i];
+    wall.group.position.z += wall.speed * h;
+    if (wall.group.position.z > ARENA.despawnZ + 8) {
+      disposeWall(wall);
+      walls.splice(i, 1);
+    }
+  }
+}
+
+// ───────────────────────────── Visual ─────────────────────────────
+let visualTime = 0;
+
+function updateVisuals(dt) {
+  visualTime += dt;
+
+  for (const ch of characters) {
+    const bean = ch.bean;
+    bean.group.position.set(ch.pos.x, ch.pos.y, ch.pos.z);
+
+    if (ch.runSpeed > 0.45 && ch.alive) {
+      let d = ch.facing - bean.group.rotation.y;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      bean.group.rotation.y += d * Math.min(1, dt * 13);
+    }
+
+    updateBean(bean, dt, {
+      speed: ch.runSpeed,
+      grounded: ch.grounded,
+      vy: ch.vel.y,
+      dashing: ch.dashTime > 0,
+      stunned: ch.stun > 0,
+      dashReady: ch.dashCd <= 0 && (ch.grounded || !ch.dashUsed),
+      alive: ch.alive,
+      t: visualTime
+    });
+
+    bean.shadow.position.set(ch.pos.x, 0.02, ch.pos.z);
+    syncShadow(bean, Math.max(0, ch.pos.y));
+    bean.shadow.visible =
+      ch.alive &&
+      Math.abs(ch.pos.x) < ARENA.halfW + 1.2 &&
+      Math.abs(ch.pos.z) < ARENA.halfL + 1.2;
+  }
+
+  fx.update(dt);
+
+  // Blocos móveis: o mesh acompanha a caixa lógica já atualizada no passo fixo.
+  for (const wall of walls) {
+    for (const b of wall.boxes) {
+      if (b.mesh && (b.moveX || b.moveY)) {
+        b.mesh.position.set(b.x, b.y, b.z);
+      }
+    }
+  }
+
+  // Pulso do laser, das cercas de borda e dos espinhos.
+  const pulse = 0.8 + Math.sin(visualTime * 9) * 0.14;
+  WALL_MAT.laser.opacity = pulse;
+  arenaRefs.fenceMat.opacity = 0.72 + Math.sin(visualTime * 9) * 0.18;
+  arenaRefs.fenceCoreMat.opacity = 0.82 + Math.sin(visualTime * 9 + 1.2) * 0.12;
+  const hazardPulse = 0.8 + Math.sin(visualTime * 6.5) * 0.22;
+  // Vermelho forte do hazard vive nos cones e nas arestas; o bloco base é
+  // grafite escuro e não pulsa mais em emissivo.
+  EDGE_MAT.hazard.color.copy(HAZARD_EDGE_BASE).multiplyScalar(1.7 + (hazardPulse - 0.8) * 1.1);
+  SPIKE_MAT.emissiveIntensity = 1.05 + (hazardPulse - 0.8) * 0.9;
+
+  // Cada onda puxa o ambiente para um matiz diferente, de forma sutil.
+  const wi = (state.wave - 1) % WAVE_BG.length;
+  const tintK = 1 - Math.exp(-2.4 * dt);
+  scene.background.lerp(WAVE_BG[wi], tintK);
+  scene.fog.color.copy(scene.background);
+  arenaRefs.hemi.color.lerp(WAVE_HEMI[wi], tintK);
+  arenaRefs.dir.color.lerp(WAVE_DIR[wi], tintK);
+
+  state.shake = Math.max(0, state.shake - dt * 1.7);
+  state.fovKick = Math.max(0, state.fovKick - dt * 9);
+}
+
+const camLook = new THREE.Vector3(0, 1.6, 0);
+const camTarget = new THREE.Vector3();
+const camDesired = new THREE.Vector3();
+
+function updateCamera(dt) {
+  if (state.mode === 'menu') {
+    // Bean do jogador no centro da arena, parado, para a troca de skin ser
+    // visível em tempo real atrás do painel do menu. A órbita é deslocada para
+    // trás para enquadrar também a faixa onde a demo acontece.
+    player.pos.set(0, 0, 0);
+    player.vel.set(0, 0, 0);
+    player.runSpeed = 0;
+    player.grounded = true;
+
+    const a = visualTime * 0.16;
+    camDesired.set(Math.cos(a) * 13.2, 4.9 + Math.sin(visualTime * 0.36) * 0.45, Math.sin(a) * 13.2 - 2.2);
+    camTarget.set(0, 1.15, -3.6);
+  } else {
+    const p = player.pos;
+    camDesired.set(p.x * 0.55, 6.4 + Math.max(-1, p.y) * 0.28, p.z + 9.8);
+    camTarget.set(p.x * 0.72, 1.2 + Math.max(0, p.y) * 0.4, p.z - 5.5);
+  }
+
+  const shake = state.shake * state.shake * motionScale();
+  if (shake > 0.0001) {
+    camDesired.x += (Math.random() * 2 - 1) * shake * 1.4;
+    camDesired.y += (Math.random() * 2 - 1) * shake * 0.9;
+  }
+
+  const k = 1 - Math.exp(-8 * dt);
+  camera.position.lerp(camDesired, k);
+  camLook.lerp(camTarget, 1 - Math.exp(-10 * dt));
+  camera.lookAt(camLook);
+
+  const targetFov = 64 + state.fovKick * motionScale();
+  if (Math.abs(camera.fov - targetFov) > 0.004) {
+    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 10);
+    camera.updateProjectionMatrix();
+  }
+}
+
+// ───────────────────────────── Loop ─────────────────────────────
+let acc = 0;
+let last = performance.now();
+
+function animate(now) {
+  requestAnimationFrame(animate);
+
+  let dt = (now - last) / 1000;
+  last = now;
+  if (!Number.isFinite(dt) || dt < 0) dt = 0;
+  if (dt > 0.2) dt = 0.2;
+
+  if (state.mode === 'playing' || state.mode === 'dying') {
+    acc += dt;
+    let steps = 0;
+    while (acc >= FIXED && steps < 12) {
+      fixedUpdate(FIXED);
+      acc -= FIXED;
+      steps += 1;
+      if (state.mode !== 'playing' && state.mode !== 'dying') break;
+    }
+    if (steps >= 12) acc = 0;
+  } else if (state.mode === 'menu') {
+    // Demo do menu no mesmo passo fixo, limitada a 4 passos por frame.
+    acc += dt;
+    let steps = 0;
+    while (acc >= FIXED && steps < 4) {
+      menuUpdate(FIXED);
+      acc -= FIXED;
+      steps += 1;
+    }
+    if (steps >= 4) acc = 0;
+  } else {
+    acc = 0;
+  }
+
+  updateVisuals(dt);
+  updateCamera(dt);
+  updateHud();
+  composer.render();
+}
+
+// ───────────────────────────── Boot ─────────────────────────────
+loadBest();
+resetGame();
+resetDemo();
+applyQuality(qualityId, { persist: false });
+showScreen('menu');
+mountSkinPicker();
+selectSkin(state.selectedSkin, { silent: true });
+mountMusic();
+setupTouchControls();
+syncRecordHighlight();
+camLook.set(0, 1.15, -3.6);
+camera.position.set(13.2, 4.9, -2.2);
+camera.lookAt(camLook);
+
+window.addEventListener('resize', () => {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(qualityRatio());
+  renderer.setSize(w, h);
+  composer.setPixelRatio(qualityRatio());
+  composer.setSize(w, h);
+  bloom.setSize(w, h);
+});
+
+requestAnimationFrame(animate);
+
+// API de depuração/verificação headless.
+window.BlockDash = {
+  state,
+  player,
+  bots,
+  walls,
+  characters,
+  scene,
+  camera,
+  renderer,
+  PHYS,
+  ARENA,
+  WAVE,
+  wavePace,
+  audio,
+  syncShadow,
+  touch,
+  startGame,
+  resetGame,
+  resetDemo,
+  menuUpdate,
+  applyQuality,
+  cycleQuality,
+  isMobile,
+  get fixed() {
+    return FIXED;
+  },
+  qualityState() {
+    return { ...quality(), ratio: qualityRatio(), botCount: bots.length, fixed: FIXED };
+  },
+  enterImmersiveMode,
+  syncRotationPause,
+  mediaGate,
+  rotationState() {
+    return {
+      coarse: mediaGate.coarse(),
+      portrait: mediaGate.portrait(),
+      rotatePause,
+      mode: state.mode
+    };
+  },
+  spawnPattern,
+  tryJump,
+  tryDash,
+  playerSpace,
+  simulateCharacter,
+  resolveCharacterCollisions,
+  breakBox,
+  hitHazard,
+  fx,
+  pickPattern,
+  buildPattern,
+  PLAYER_SKINS,
+  selectSkin,
+  fixedUpdate,
+  debugWall(name, wave = state.wave, z = 0, speed = 4) {
+    const data = buildPattern(name, wave, Math.random);
+    const wall = createWall(data, speed);
+    wall.group.position.z = z;
+    walls.push(wall);
+    return wall;
+  },
+  step(n = 1) {
+    for (let i = 0; i < n; i++) fixedUpdate(FIXED);
+  },
+  setMode(mode) {
+    state.mode = mode;
+    showScreen(mode === 'playing' ? null : mode);
+  }
+};
