@@ -171,7 +171,7 @@ button {
 /* Kill feed discreto abaixo do contador de vivos; máx. 3 linhas via JS. */
 .kill-feed {
   position: absolute;
-  top: 140px;
+  top: 84px;
   left: 18px;
   display: flex;
   flex-direction: column;
@@ -238,7 +238,9 @@ button {
   position: absolute;
   top: 80px;
   left: 18px;
-  display: flex;
+  /* Contador IA GEN fora do HUD durante a partida: o aprendizado Q-learning
+     continua intacto em segundo plano (botBrain/bot-gen seguem no JS). */
+  display: none !important;
   align-items: center;
   gap: 8px;
 }
