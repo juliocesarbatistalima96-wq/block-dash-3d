@@ -685,8 +685,13 @@ const ui = {
   btnStartOnline: document.getElementById('btn-start-online'),
   spectateBar: document.getElementById('spectate-bar'),
   spectateLabel: document.getElementById('spectate-label'),
-  btnSpectateSwap: document.getElementById('btn-spectate-swap'),
+  btnSpectateSwap: document.getElementById('btn-spectate-next'),
   btnSpectateExit: document.getElementById('btn-spectate-exit'),
+  btnAgain: document.getElementById('btn-again'),
+  btnRetry: document.getElementById('btn-retry'),
+  btnLeaveWin: document.getElementById('btn-leave-win'),
+  btnLeaveDead: document.getElementById('btn-leave-dead'),
+  hudAliveMax: document.getElementById('hud-alive-max'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
   winBest: document.getElementById('win-best'),
@@ -968,8 +973,18 @@ function setHudText(node, key, value) {
 }
 
 function updateHud() {
-  const alive = (player.alive ? 1 : 0) + bots.reduce((n, b) => n + (b.alive ? 1 : 0), 0);
+  // Online a contagem é só de humanos da sala; solo segue 1 + bots.
+  let alive;
+  let aliveMax = characters.length;
+  if (net.role !== 'offline' && onlineHumanChars) {
+    alive = 0;
+    for (const ch of onlineHumanChars) if (ch.alive) alive++;
+    aliveMax = onlineHumanChars.size;
+  } else {
+    alive = (player.alive ? 1 : 0) + bots.reduce((n, b) => n + (b.alive ? 1 : 0), 0);
+  }
   setHudText(ui.alive, 'alive', String(alive));
+  if (ui.hudAliveMax) setHudText(ui.hudAliveMax, 'aliveMax', `/${aliveMax}`);
   setHudText(ui.wave, 'wave', String(state.wave));
   setHudText(ui.time, 'time', state.time.toFixed(1));
   setHudText(ui.best, 'best', state.bestTime > 0 ? fmt(state.bestTime) : '—');
@@ -1238,10 +1253,11 @@ function eliminate(ch, cause) {
       fence: finalCause === 'fence'
     });
     updateHud();
-    if (!state.endless && player.alive && bots.every((b) => !b.alive)) {
+    if (net.role === 'offline' && !state.endless && player.alive && bots.every((b) => !b.alive)) {
       state.winTimer = 1.5;
     }
   }
+  checkOnlineHumanWin();
 }
 
 function updateDead(ch, h) {
@@ -2038,6 +2054,11 @@ let netSendAcc = 0;
 let applyingRemoteBreak = false;
 const clientSlotChars = new Map(); // client: slot remoto -> bean do bot local
 
+// Sala online é 100% humana: este conjunto (montado no início da partida)
+// diz quais beans são gente de verdade; o resto fica morto e invisível.
+let onlineHumanChars = null;
+let onlineWinSent = false;
+
 const NET_SNAP_INTERVAL = 1 / 30;
 
 function hostCharForSlot(slot) {
@@ -2260,7 +2281,7 @@ function updateSpectateBar() {
     ui.spectateLabel.textContent = `ASSISTINDO: ${spectateTag(state.spectateSlot)}`;
   }
   if (ui.btnSpectateSwap) {
-    ui.btnSpectateSwap.style.display = aliveHumanSlots().length > 1 ? '' : 'none';
+    ui.btnSpectateSwap.style.display = aliveHumanSlots().length >= 2 ? 'inline-flex' : 'none';
   }
 }
 
@@ -2306,7 +2327,8 @@ function exitSpectateToMenu() {
 function stepSpectator() {
   if (!state.spectating) return false;
   const alive = aliveHumanSlots();
-  if (!alive.length) {
+  const selfSlot = net.role === 'host' ? 0 : net.selfSlot;
+  if (!alive.length || (alive.length === 1 && !alive.includes(selfSlot))) {
     state.spectating = false;
     state.spectateSlot = -1;
     updateSpectateBar();
@@ -2320,8 +2342,156 @@ function stepSpectator() {
   return false;
 }
 
+// Conjunto de beans humanos da sala, por papel: host = slot 0 + clientes
+// conectados; client = eu + slot 0 + humanos dos snapshots/lobby/start.
+function computeHumanCharSet() {
+  const set = new Set();
+  if (net.role === 'host') {
+    set.add(player);
+    for (const slot of net.peerBySlot.keys()) {
+      const ch = bots[slot - 1];
+      if (ch) set.add(ch);
+    }
+  } else if (net.role === 'client') {
+    set.add(player);
+    const slots = new Set([0]);
+    if (net.selfSlot >= 0) slots.add(net.selfSlot);
+    for (const slot of clientHumanSlots) slots.add(slot);
+    for (const slot of slots) {
+      const ch = clientCharForSlot(slot);
+      if (ch) set.add(ch);
+    }
+  }
+  return set;
+}
+
+// Início de partida online: slot sem humano é desativado de vez (morto e
+// invisível) — nada de bot completando a sala.
+function applyOnlineHumansOnly() {
+  if (net.role === 'offline') {
+    onlineHumanChars = null;
+    return;
+  }
+  const set = computeHumanCharSet();
+  onlineHumanChars = set;
+  for (const ch of characters) {
+    if (!set.has(ch)) {
+      ch.alive = false;
+      ch.bean.group.visible = false;
+      ch.bean.shadow.visible = false;
+    }
+  }
+}
+
+// Transição no meio da partida (peer entrou/saiu da sala): humano novo é
+// ativado no slot dele; slot abandonado volta a ficar morto e invisível.
+function syncHumanSetMidMatch() {
+  if (net.role === 'offline') {
+    onlineHumanChars = null;
+    return;
+  }
+  const set = computeHumanCharSet();
+  const prev = onlineHumanChars;
+  onlineHumanChars = set;
+  if (state.mode !== 'playing' && state.mode !== 'dying') return;
+  for (const ch of characters) {
+    const isHuman = set.has(ch);
+    const wasHuman = prev ? prev.has(ch) : isHuman;
+    if (isHuman && !wasHuman) {
+      ch.alive = true;
+      ch.deadTimer = 0;
+      ch.bean.group.visible = true;
+      ch.bean.shadow.visible = true;
+    } else if (!isHuman) {
+      ch.alive = false;
+      ch.bean.group.visible = false;
+      ch.bean.shadow.visible = false;
+    }
+  }
+  updateHud();
+}
+
+// Vitória online: restou exatamente um humano (sala com 2+) — ele vence.
+// O host anuncia para todos; o vencedor local usa o winTimer existente e
+// o cliente vencedor mostra a tela assim que o aviso chega.
+function checkOnlineHumanWin() {
+  if (net.role === 'offline' || state.endless) return;
+  if (state.mode !== 'playing' && state.mode !== 'dying') return;
+  if (humanSlotsAll().length < 2) return;
+  const alive = aliveHumanSlots();
+  if (alive.length !== 1) return;
+  const winnerSlot = alive[0];
+  const isSelf = net.role === 'host' ? winnerSlot === 0 : winnerSlot === net.selfSlot;
+  if (net.role === 'host') {
+    if (onlineWinSent) return;
+    onlineWinSent = true;
+    netBroadcast({ type: 'win', slot: winnerSlot, id: slotOwnerId(winnerSlot) });
+    if (isSelf) state.winTimer = Math.max(state.winTimer, 1.5);
+  } else if (isSelf && player.alive) {
+    state.winTimer = Math.max(state.winTimer, 1.5);
+  }
+}
+
+function onNetWin(msg) {
+  if (state.mode === 'win' || state.mode === 'dead') return;
+  state.spectating = false;
+  state.spectateSlot = -1;
+  state.spectatePending = false;
+  if (msg.slot === net.selfSlot) {
+    showWin();
+  } else {
+    if (!state.deadReason) state.deadReason = 'o último humano da sala venceu.';
+    showDead();
+  }
+  updateSpectateBar();
+}
+
+// Botões das telas finais por papel: host revancha, cliente aguarda (e pode
+// sair da sala), solo restaura o padrão.
+function syncEndScreenButtons() {
+  const role = net.role;
+  if (ui.btnAgain) {
+    if (role === 'host') {
+      ui.btnAgain.textContent = 'REVANCHE';
+      ui.btnAgain.disabled = false;
+    } else if (role === 'client') {
+      ui.btnAgain.textContent = 'AGUARDANDO HOST...';
+      ui.btnAgain.disabled = true;
+    } else {
+      ui.btnAgain.textContent = 'JOGAR DE NOVO';
+      ui.btnAgain.disabled = false;
+    }
+  }
+  if (ui.btnRetry) {
+    if (role === 'host') {
+      ui.btnRetry.textContent = 'REVANCHE';
+      ui.btnRetry.disabled = false;
+    } else if (role === 'client') {
+      ui.btnRetry.textContent = 'AGUARDANDO HOST...';
+      ui.btnRetry.disabled = true;
+    } else {
+      ui.btnRetry.innerHTML = 'TENTAR DE NOVO <kbd>R</kbd>';
+      ui.btnRetry.disabled = false;
+    }
+  }
+  const showLeave = role === 'client';
+  if (ui.btnLeaveWin) ui.btnLeaveWin.style.display = showLeave ? '' : 'none';
+  if (ui.btnLeaveDead) ui.btnLeaveDead.style.display = showLeave ? '' : 'none';
+}
+
+function onAgainClick() {
+  if (net.role === 'host') {
+    startOnlineMatch();
+    return;
+  }
+  if (net.role === 'client') return; // aguardando o host: botão desabilitado
+  startGame();
+}
+
 function stepBot(bot, index, h) {
   if (!bot.alive) {
+    // Slot online sem humano: fica morto e invisível, sem cair eternamente.
+    if (onlineHumanChars && !onlineHumanChars.has(bot)) return;
     updateDead(bot, h);
     return;
   }
@@ -2356,6 +2526,7 @@ function applyRemoteElim(msg) {
   ch.alive = false;
   ch.deadTimer = 0;
   ch.dashTime = 0;
+  checkOnlineHumanWin();
   updateHud();
 }
 
@@ -2365,6 +2536,7 @@ function onNetClientState(peerId, msg) {
   const ch = bots[slot - 1];
   if (!ch) return;
   setRemoteTarget(ch, msg);
+  checkOnlineHumanWin();
 }
 
 function onNetSnap(msg) {
@@ -2379,6 +2551,7 @@ function onNetSnap(msg) {
     if (e.slot === net.selfSlot) continue;
     setRemoteTarget(clientSlotChars.get(e.slot), e);
   }
+  checkOnlineHumanWin();
 }
 
 function onNetSpawn(msg) {
@@ -2392,6 +2565,7 @@ function onNetSpawn(msg) {
 }
 
 function beginOnlineMatch() {
+  onlineWinSent = false;
   netSpawnSeq = 0;
   netSnapSeq = 0;
   netLastSnapSeq = -1;
@@ -2410,13 +2584,16 @@ function startOnlineMatch() {
   const seed = (Math.random() * 0xffffffff) >>> 0;
   hostRng = createSeededRng(seed);
   beginOnlineMatch();
-  netBroadcast({ type: 'start', seed });
+  netBroadcast({ type: 'start', seed, humans: netHumanSlots() });
 }
 
 function onNetStart(msg) {
   if (net.role !== 'client') return;
   clientRng = createSeededRng(msg.seed >>> 0);
   clientHumanSlots.clear();
+  if (Array.isArray(msg.humans)) {
+    for (const slot of msg.humans) clientHumanSlots.add(slot);
+  }
   rebuildClientSlotChars();
   beginOnlineMatch();
 }
@@ -2762,7 +2939,11 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (code === 'KeyR') {
-    if (state.mode === 'dead' || state.mode === 'win') startGame();
+    if (state.mode === 'dead' || state.mode === 'win') {
+      if (net.role === 'host') startOnlineMatch();
+      else if (net.role === 'offline') startGame();
+      // client em tela final: aguarda a revanche do host (botão desabilitado)
+    }
     return;
   }
   if (state.spectating && (code === 'ArrowLeft' || code === 'ArrowRight')) {
@@ -2989,6 +3170,8 @@ function resetGame() {
     bot.preferredX = (Math.random() * 2 - 1) * 6;
   }
 
+  // Online não tem bot completando a sala: só humano conectado fica em cena.
+  applyOnlineHumansOnly();
   updateHud();
 }
 
@@ -3129,6 +3312,7 @@ function showDead() {
   ui.deadTime.textContent = fmt(state.time);
   ui.deadBest.textContent = fmt(state.bestTime);
   showScreen('dead');
+  syncEndScreenButtons();
 }
 
 function showWin() {
@@ -3143,6 +3327,7 @@ function showWin() {
   ui.winTime.textContent = fmt(state.time);
   ui.winBest.textContent = fmt(state.bestTime);
   showScreen('win');
+  syncEndScreenButtons();
 }
 
 function continueEndless() {
@@ -3157,7 +3342,14 @@ function continueEndless() {
 
 netOnHandlers({
   onStatus: setOnlineStatus,
-  onLobby: (info) => refreshLobbyUI(info),
+  onLobby: (info) => {
+    if (net.role === 'client' && info && info.slots) {
+      for (const slot of Object.values(info.slots)) clientHumanSlots.add(slot);
+    }
+    refreshLobbyUI(info);
+    syncHumanSetMidMatch();
+  },
+  onWin: onNetWin,
   onWelcome: () => {
     rebuildClientSlotChars();
     refreshLobbyUI();
@@ -3179,7 +3371,9 @@ netOnHandlers({
   },
   onPeerGone: (peerId, slot) => {
     const ch = bots[slot - 1];
-    if (ch) ch.netTarget = null; // vaga vira bot de novo: IA assume no próximo passo
+    if (ch) ch.netTarget = null;
+    // Sem o peer, o slot deixa de ser humano: morto e invisível na partida.
+    syncHumanSetMidMatch();
     refreshLobbyUI();
   },
   onDisconnect: onNetDisconnect
@@ -3250,12 +3444,18 @@ if (ui.btnSpectateSwap) {
 if (ui.btnSpectateExit) {
   ui.btnSpectateExit.addEventListener('click', () => exitSpectateToMenu());
 }
+if (ui.btnLeaveWin) {
+  ui.btnLeaveWin.addEventListener('click', () => exitSpectateToMenu());
+}
+if (ui.btnLeaveDead) {
+  ui.btnLeaveDead.addEventListener('click', () => exitSpectateToMenu());
+}
 
 document.getElementById('btn-play').addEventListener('click', startGame);
 document.getElementById('btn-resume').addEventListener('click', togglePause);
 document.getElementById('btn-endless').addEventListener('click', continueEndless);
-document.getElementById('btn-again').addEventListener('click', startGame);
-document.getElementById('btn-retry').addEventListener('click', startGame);
+document.getElementById('btn-again').addEventListener('click', onAgainClick);
+document.getElementById('btn-retry').addEventListener('click', onAgainClick);
 document.getElementById('btn-quality').addEventListener('click', cycleQuality);
 if (ui.btnBotReset) ui.btnBotReset.addEventListener('click', resetBotBrain);
 

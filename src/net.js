@@ -246,6 +246,9 @@ function handleClientMessage(msg) {
     case 'start':
       if (net.handlers.onStart) net.handlers.onStart(msg);
       break;
+    case 'win':
+      if (net.handlers.onWin) net.handlers.onWin(msg);
+      break;
     case 'spawn':
       if (net.handlers.onSpawn) net.handlers.onSpawn(msg);
       break;

@@ -20,7 +20,7 @@
     <div id="hud" class="hidden">
       <div class="hud-box hud-alive">
         <span class="hud-label">VIVOS</span>
-        <span class="hud-value"><b id="hud-alive">16</b><i>/16</i></span>
+        <span class="hud-value"><b id="hud-alive">16</b><i id="hud-alive-max">/16</i></span>
       </div>
 
       <div id="kill-feed" class="kill-feed" aria-live="polite"></div>
@@ -152,6 +152,7 @@
           <button id="btn-endless" class="btn">CONTINUAR NO INFINITO</button>
           <button id="btn-again" class="btn primary">JOGAR DE NOVO</button>
         </div>
+        <button id="btn-leave-win" class="btn small ghost" type="button" style="display:none">SAIR DA SALA</button>
         <p class="record-line dim">R para recomeçar</p>
       </div>
     </section>
@@ -167,6 +168,7 @@
           <div><span>RECORDE</span><b id="dead-best">0.0s</b></div>
         </div>
         <button id="btn-retry" class="btn primary">TENTAR DE NOVO <kbd>R</kbd></button>
+        <button id="btn-leave-dead" class="btn small ghost" type="button" style="display:none">SAIR DA SALA</button>
       </div>
     </section>
 
@@ -209,7 +211,7 @@
          então não sobrepõe o mini-player em landscape. -->
     <div id="spectate-bar" class="spectate-bar hidden">
       <span id="spectate-label" class="spectate-label">ASSISTINDO: HOST</span>
-      <button id="btn-spectate-swap" class="btn small" type="button">TROCAR</button>
+      <button id="btn-spectate-next" class="btn small" type="button">TROCAR</button>
       <button id="btn-spectate-exit" class="btn small ghost" type="button">SAIR</button>
     </div>
 
