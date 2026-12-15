@@ -963,6 +963,14 @@ button {
   z-index: 32;
 }
 
+/* No desktop o RECORDE fica colado no canto (sem o recuo de 76px do coarse),
+   então o SAIR desce para não cobrir a caixa dele. */
+@media (pointer: fine) {
+  .leave-match-btn {
+    top: calc(150px + env(safe-area-inset-top, 0px));
+  }
+}
+
 .btn-row {
   display: flex;
   gap: 12px;

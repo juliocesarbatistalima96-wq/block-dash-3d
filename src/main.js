@@ -692,6 +692,7 @@ const ui = {
   btnLeaveWin: document.getElementById('btn-leave-win'),
   btnLeaveDead: document.getElementById('btn-leave-dead'),
   btnLeaveMatch: document.getElementById('btn-leave-match'),
+  btnPauseLeave: document.getElementById('btn-pause-leave'),
   hudAliveMax: document.getElementById('hud-alive-max'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
@@ -2311,34 +2312,38 @@ function enterSpectate() {
 }
 
 function exitSpectateToMenu() {
+  const wasOnline = net.role !== 'offline';
   state.spectating = false;
   state.spectateSlot = -1;
   state.spectatePending = false;
-  if (net.role !== 'offline') netLeave();
+  if (wasOnline) netLeave();
   clearAllNameTags();
   state.mode = 'menu';
   resetDemo();
   showScreen('menu');
   updateSpectateBar();
   syncLeaveMatchBtn();
-  showToast('SAIU DA SALA');
+  showToast(wasOnline ? 'SAIU DA SALA' : 'VOLTOU AO MENU');
 }
 
-// SAIR durante a partida: só online, fora do espectador (lá o banner já tem
-// SAIR) e fora da pausa. Sai da sala e volta ao lobby (menu + painel online).
+// SAIR durante a partida: qualquer modo/plataforma (solo incluso), fora do
+// espectador (lá o banner já tem SAIR) e fora da pausa (lá quem cobre é o
+// botão da tela de pausa). Online, volta ao lobby com o painel da sala aberto.
 function syncLeaveMatchBtn() {
   if (!ui.btnLeaveMatch) return;
   const show =
-    net.role !== 'offline' &&
     !state.spectating &&
     (state.mode === 'playing' || state.mode === 'dying');
   ui.btnLeaveMatch.style.display = show ? 'inline-flex' : 'none';
 }
 
 function leaveMatchToLobby() {
+  const wasOnline = net.role !== 'offline';
   exitSpectateToMenu();
-  showOnlinePanel(true);
-  refreshLobbyUI();
+  if (wasOnline) {
+    showOnlinePanel(true);
+    refreshLobbyUI();
+  }
 }
 
 // Por passo fixo: alvo eliminado troca para o próximo humano vivo; sem
@@ -3475,6 +3480,9 @@ if (ui.btnLeaveDead) {
 }
 if (ui.btnLeaveMatch) {
   ui.btnLeaveMatch.addEventListener('click', () => leaveMatchToLobby());
+}
+if (ui.btnPauseLeave) {
+  ui.btnPauseLeave.addEventListener('click', () => leaveMatchToLobby());
 }
 
 document.getElementById('btn-play').addEventListener('click', startGame);
