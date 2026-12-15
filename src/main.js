@@ -12,9 +12,21 @@ import { ARENA, PHYS, WAVE, BOT_COLORS, STORAGE, PLAYER_SKINS, wavePace } from '
 import { audio } from './audio.js';
 import { createBean, updateBean, syncShadow, applyBeanSkin } from './character.js';
 import { buildArena } from './arena.js';
-import { pickPattern, buildPattern } from './waves.js';
+import { pickPattern, buildPattern, createSeededRng } from './waves.js';
 import { createParticles } from './particles.js';
 import { mountMusic } from './music.js';
+import {
+  net,
+  netOnHandlers,
+  netCreateRoom,
+  netJoinRoom,
+  netLeave,
+  netSendToHost,
+  netSendStateToHost,
+  netBroadcast,
+  netBroadcastSnap,
+  normalizeRoomCode
+} from './net.js';
 
 // ───────────────────────────── Perfil gráfico ─────────────────────────────
 // Celular nasce no BAIXO e desktop no ALTO; o botão da pausa cicla os três e a
@@ -655,6 +667,17 @@ const ui = {
   skinHint: document.getElementById('skin-hint'),
   btnQuality: document.getElementById('btn-quality'),
   btnBotReset: document.getElementById('btn-bot-reset'),
+  onlinePanel: document.getElementById('online-panel'),
+  btnOnline: document.getElementById('btn-online'),
+  btnCreateRoom: document.getElementById('btn-create-room'),
+  btnCopyRoom: document.getElementById('btn-copy-room'),
+  btnJoinRoom: document.getElementById('btn-join-room'),
+  btnOnlineBack: document.getElementById('btn-online-back'),
+  roomCode: document.getElementById('room-code'),
+  roomCount: document.getElementById('room-count'),
+  inputRoomCode: document.getElementById('input-room-code'),
+  onlineStatus: document.getElementById('online-status'),
+  btnStartOnline: document.getElementById('btn-start-online'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
   winBest: document.getElementById('win-best'),
@@ -1066,6 +1089,14 @@ function breakBox(wall, b, source) {
   b.broken = true;
   if (b.mesh) b.mesh.visible = false;
 
+  // Quebra sincronizada: host propaga a própria (bots/host) e retransmite a
+  // dos clientes; cliente avisa o host, que aplica e retransmite aos outros.
+  if (wall.netSeq != null && !applyingRemoteBreak) {
+    const msg = { type: 'break', wallSeq: wall.netSeq, boxIndex: wall.boxes.indexOf(b) };
+    if (net.role === 'host') netBroadcast(msg);
+    else if (net.role === 'client') netSendToHost(msg);
+  }
+
   const wp = _tmpVec.set(b.x, b.y, wall.group.position.z + b.z);
   fx.shards(wp, 0xffc23a, 18);
   fx.burst(wp, 0xfff3c4, 8, {
@@ -1105,6 +1136,24 @@ function eliminate(ch, cause) {
   ch.alive = false;
   ch.deadTimer = 0;
   ch.dashTime = 0;
+
+  // Eliminação sincronizada (só em partida): o host anuncia as suas e
+  // retransmite a dos clientes; o cliente anuncia a própria morte.
+  if (state.mode === 'playing' || state.mode === 'dying') {
+    if (net.role === 'host') {
+      const slot = ch.isPlayer ? 0 : bots.indexOf(ch) + 1;
+      if (ch.isPlayer || slot > 0) {
+        netBroadcast({ type: 'elim', slot, id: slotOwnerId(slot), cause: finalCause });
+      }
+    } else if (net.role === 'client' && ch.isPlayer) {
+      netSendToHost({
+        type: 'elim',
+        slot: net.selfSlot,
+        id: net.selfId,
+        cause: finalCause
+      });
+    }
+  }
 
   const burstHex =
     finalCause === 'fence'
@@ -1962,15 +2011,291 @@ function triggerWaveFlash() {
   state.fovKick = Math.max(state.fovKick, 3.2);
 }
 
+// ───────────────────────────── Multiplayer P2P (PeerJS) ─────────────────────────────
+// Papéis: offline = solo intacto; host = simula bots, gera paredes com PRNG
+// semeado e retransmite estado dos clientes; client = física local do próprio
+// bean, zero IA/spawner local, resto interpolado do snapshot do host a 30 Hz.
+// Slots: 0 = host, 1..N = clientes na ordem de entrada, resto = bots.
+let hostRng = null;
+let clientRng = null;
+let netSpawnSeq = 0;
+let netSnapSeq = 0;
+let netClientStateSeq = 0;
+let netLastSnapSeq = -1;
+let netSendAcc = 0;
+let applyingRemoteBreak = false;
+const clientSlotChars = new Map(); // client: slot remoto -> bean do bot local
+
+const NET_SNAP_INTERVAL = 1 / 30;
+
+function hostCharForSlot(slot) {
+  return slot === 0 ? player : bots[slot - 1] || null;
+}
+
+function clientCharForSlot(slot) {
+  if (slot === net.selfSlot) return player;
+  return clientSlotChars.get(slot) || null;
+}
+
+function rebuildClientSlotChars() {
+  clientSlotChars.clear();
+  let bi = 0;
+  for (let slot = 0; slot < net.maxPlayers; slot++) {
+    if (slot === net.selfSlot) continue;
+    if (bi < bots.length) clientSlotChars.set(slot, bots[bi++]);
+  }
+}
+
+function slotOwnerId(slot) {
+  if (slot === 0) return 'host';
+  return net.peerBySlot.get(slot) || `bot:${slot}`;
+}
+
+function slotSkin(slot) {
+  if (slot === 0) return state.selectedSkin;
+  const pid = net.peerBySlot.get(slot);
+  return pid ? net.peerSkins.get(pid) || 'cyan' : null;
+}
+
+// Estado remoto vira alvo de interpolação; nada teleporta (exceto o primeiro
+// contato, absorvido pelo lerp rápido do passo fixo).
+function setRemoteTarget(ch, e) {
+  if (!ch || !e) return;
+  if (!ch.netTarget) ch.netTarget = { x: ch.pos.x, y: ch.pos.y, z: ch.pos.z };
+  ch.netTarget.x = e.x;
+  ch.netTarget.y = e.y;
+  ch.netTarget.z = e.z;
+  ch.netVy = e.vy || 0;
+  ch.netRun = e.run || 0;
+  ch.netFacing = e.facing || 0;
+  ch.netDashing = !!e.dashing;
+  if (e.alive === false && ch.alive) {
+    ch.alive = false;
+    ch.deadTimer = 0;
+    ch.dashTime = 0;
+  }
+}
+
+function interpolateRemoteChar(ch, h) {
+  if (!ch.netTarget) return;
+  const k = 1 - Math.exp(-h * 12);
+  ch.pos.x += (ch.netTarget.x - ch.pos.x) * k;
+  ch.pos.y += (ch.netTarget.y - ch.pos.y) * k;
+  ch.pos.z += (ch.netTarget.z - ch.pos.z) * k;
+  ch.vel.x = 0;
+  ch.vel.z = 0;
+  ch.vel.y = ch.netVy || 0;
+  ch.runSpeed = ch.netRun || 0;
+  ch.facing = ch.netFacing || 0;
+  ch.grounded = ch.pos.y <= 0.02;
+  ch.dashTime = ch.netDashing ? Math.max(ch.dashTime, 0.05) : 0;
+}
+
+// Um bot por passo fixo, conforme o dono do slot: cliente recebe interpolado,
+// slot de cliente no host recebe o estado que o cliente reportou, o resto
+// continua com IA normal.
+function stepBot(bot, index, h) {
+  if (!bot.alive) {
+    updateDead(bot, h);
+    return;
+  }
+  if (net.role === 'client') {
+    interpolateRemoteChar(bot, h);
+    return;
+  }
+  if (net.role === 'host' && net.peerBySlot.has(index + 1)) {
+    interpolateRemoteChar(bot, h);
+    return;
+  }
+  simulateCharacter(bot, h, botIntent(bot, h));
+}
+
+function applyRemoteBreak(wallSeq, boxIndex) {
+  const wall = walls.find((w) => w.netSeq === wallSeq);
+  if (!wall) return false;
+  const b = wall.boxes[boxIndex];
+  if (!b || b.broken) return false;
+  applyingRemoteBreak = true;
+  try {
+    breakBox(wall, b, null);
+  } finally {
+    applyingRemoteBreak = false;
+  }
+  return true;
+}
+
+function applyRemoteElim(msg) {
+  const ch = net.role === 'host' ? hostCharForSlot(msg.slot) : clientCharForSlot(msg.slot);
+  if (!ch || !ch.alive) return;
+  ch.alive = false;
+  ch.deadTimer = 0;
+  ch.dashTime = 0;
+  updateHud();
+}
+
+function onNetClientState(peerId, msg) {
+  const slot = net.slotByPeer.get(peerId);
+  if (slot == null) return;
+  const ch = bots[slot - 1];
+  if (!ch) return;
+  setRemoteTarget(ch, msg);
+}
+
+function onNetSnap(msg) {
+  if (net.role !== 'client') return;
+  if (msg.seq != null) {
+    if (msg.seq <= netLastSnapSeq) return; // snapshot velho: descarta
+    netLastSnapSeq = msg.seq;
+  }
+  for (const e of msg.p || []) {
+    if (e.slot === net.selfSlot) continue;
+    setRemoteTarget(clientSlotChars.get(e.slot), e);
+  }
+}
+
+function onNetSpawn(msg) {
+  if (net.role !== 'client') return;
+  if (!clientRng) clientRng = createSeededRng(0);
+  const data = buildPattern(msg.name, msg.wave, clientRng);
+  const wall = createWall(data, msg.speed);
+  wall.netSeq = msg.seq;
+  walls.push(wall);
+  if (msg.wave > state.wave) state.wave = msg.wave;
+}
+
+function beginOnlineMatch() {
+  netSpawnSeq = 0;
+  netSnapSeq = 0;
+  netLastSnapSeq = -1;
+  resetGame();
+  state.mode = 'playing';
+  acc = 0;
+  showScreen(null);
+  syncRotationPause();
+  updateHud();
+  hideOnlinePanel();
+  showToast('ONLINE — SOBREVIVA', 'wave');
+}
+
+function startOnlineMatch() {
+  if (net.role !== 'host') return;
+  const seed = (Math.random() * 0xffffffff) >>> 0;
+  hostRng = createSeededRng(seed);
+  beginOnlineMatch();
+  netBroadcast({ type: 'start', seed });
+}
+
+function onNetStart(msg) {
+  if (net.role !== 'client') return;
+  clientRng = createSeededRng(msg.seed >>> 0);
+  rebuildClientSlotChars();
+  beginOnlineMatch();
+}
+
+function onNetDisconnect() {
+  netLeave(true);
+  state.mode = 'menu';
+  resetDemo();
+  showScreen('menu');
+  showOnlinePanel(false);
+  refreshLobbyUI();
+  showToast('HOST CAIU — DE VOLTA AO MENU');
+}
+
+// Envio a 30 Hz a partir do loop de render: host manda snapshot de todos os
+// slots; cliente manda o próprio estado. Fora de partida, nada trafega.
+function netTick(dt) {
+  if (net.role === 'offline') return;
+  if (state.mode !== 'playing' && state.mode !== 'dying') {
+    netSendAcc = 0;
+    return;
+  }
+  netSendAcc += dt;
+  if (netSendAcc < NET_SNAP_INTERVAL) return;
+  netSendAcc %= NET_SNAP_INTERVAL;
+
+  if (net.role === 'host') {
+    const p = characters.map((ch, i) => ({
+      slot: i,
+      id: slotOwnerId(i),
+      x: +ch.pos.x.toFixed(3),
+      y: +ch.pos.y.toFixed(3),
+      z: +ch.pos.z.toFixed(3),
+      vy: +ch.vel.y.toFixed(3),
+      dashing: ch.dashTime > 0,
+      alive: ch.alive,
+      run: +ch.runSpeed.toFixed(2),
+      grounded: ch.grounded,
+      facing: +ch.facing.toFixed(2),
+      skin: slotSkin(i)
+    }));
+    netBroadcastSnap({ type: 'snap', seq: ++netSnapSeq, t: +state.time.toFixed(2), p });
+  } else {
+    netSendStateToHost({
+      type: 'state',
+      seq: ++netClientStateSeq,
+      x: +player.pos.x.toFixed(3),
+      y: +player.pos.y.toFixed(3),
+      z: +player.pos.z.toFixed(3),
+      vy: +player.vel.y.toFixed(3),
+      dashing: player.dashTime > 0,
+      alive: player.alive,
+      run: +player.runSpeed.toFixed(2),
+      grounded: player.grounded,
+      facing: +player.facing.toFixed(2),
+      skin: state.selectedSkin
+    });
+  }
+}
+
+// ── UI do painel de sala ──
+function setOnlineStatus(text) {
+  if (ui.onlineStatus) ui.onlineStatus.textContent = text;
+}
+
+function showOnlinePanel(show) {
+  if (ui.onlinePanel) ui.onlinePanel.classList.toggle('hidden', !show);
+}
+
+function hideOnlinePanel() {
+  showOnlinePanel(false);
+}
+
+function refreshLobbyUI(info) {
+  let count = 1;
+  if (info && Number.isFinite(info.count)) count = info.count;
+  else if (net.role === 'host') count = 1 + net.slotByPeer.size;
+  if (ui.roomCount) ui.roomCount.textContent = `JOGADORES NA SALA: ${count}/${net.maxPlayers}`;
+  if (net.code && ui.roomCode) ui.roomCode.textContent = net.code;
+  if (ui.btnStartOnline) ui.btnStartOnline.disabled = net.role !== 'host';
+}
+
 function spawnPattern() {
   const name = pickPattern(state.wave, Math.random);
-  const data = buildPattern(name, state.wave, Math.random);
+  const spawnWave = state.wave;
+  // Host online: layout sai do PRNG semeado da partida — o cliente reconstrói
+  // caixas idênticas ecoando a mesma sequência no próprio PRNG.
+  const data = buildPattern(
+    name,
+    spawnWave,
+    net.role === 'host' && hostRng ? hostRng : Math.random
+  );
   const pace = wavePace(state.wave);
   const base = Math.min(
     WAVE.maxSpeed,
     (WAVE.baseSpeed + (state.wave - 1) * WAVE.speedPerWave) * pace.speedFactor
   );
   const wall = createWall(data, base * data.speedMult);
+  if (net.role === 'host') {
+    wall.netSeq = ++netSpawnSeq;
+    netBroadcast({
+      type: 'spawn',
+      name,
+      wave: spawnWave,
+      speed: wall.speed,
+      seq: wall.netSeq
+    });
+  }
   walls.push(wall);
 
   state.spawnIndex += 1;
@@ -2425,6 +2750,9 @@ function resetGame() {
 }
 
 function startGame() {
+  // Recomeço solo abandona a sala online (host incluso): ninguém fica preso
+  // num papel fantasma de uma partida que os outros não estão mais jogando.
+  if (net.role !== 'offline') netLeave();
   // Gesto do toque em JOGAR: tela cheia e lock de paisagem. Sem suporte, o
   // overlay de retrato segura o jogo até o aparelho deitar.
   void enterImmersiveMode();
@@ -2577,6 +2905,95 @@ function continueEndless() {
   showToast('MODO INFINITO', 'wave');
 }
 
+netOnHandlers({
+  onStatus: setOnlineStatus,
+  onLobby: (info) => refreshLobbyUI(info),
+  onWelcome: () => {
+    rebuildClientSlotChars();
+    refreshLobbyUI();
+    setOnlineStatus(`NA SALA ${net.code} — AGUARDANDO O HOST INICIAR.`);
+  },
+  onStart: onNetStart,
+  onSpawn: onNetSpawn,
+  onBreak: (msg) => applyRemoteBreak(msg.wallSeq, msg.boxIndex),
+  onElim: (msg) => applyRemoteElim(msg),
+  onSnap: onNetSnap,
+  onClientState: onNetClientState,
+  onRemoteBreak: (msg, fromPeerId) => {
+    applyRemoteBreak(msg.wallSeq, msg.boxIndex);
+    netBroadcast(msg, fromPeerId);
+  },
+  onRemoteElim: (msg, fromPeerId) => {
+    applyRemoteElim(msg);
+    netBroadcast(msg, fromPeerId);
+  },
+  onPeerGone: (peerId, slot) => {
+    const ch = bots[slot - 1];
+    if (ch) ch.netTarget = null; // vaga vira bot de novo: IA assume no próximo passo
+    refreshLobbyUI();
+  },
+  onDisconnect: onNetDisconnect
+});
+
+if (ui.btnOnline) {
+  ui.btnOnline.addEventListener('click', () => {
+    showOnlinePanel(true);
+    refreshLobbyUI();
+  });
+}
+if (ui.btnCreateRoom) {
+  ui.btnCreateRoom.addEventListener('click', async () => {
+    ui.btnCreateRoom.disabled = true;
+    setOnlineStatus('CRIANDO SALA…');
+    try {
+      await netCreateRoom();
+    } catch {
+      /* status já foi emitido pelo net.js */
+    }
+    ui.btnCreateRoom.disabled = false;
+    refreshLobbyUI();
+  });
+}
+if (ui.btnCopyRoom) {
+  ui.btnCopyRoom.addEventListener('click', async () => {
+    if (!net.code) {
+      setOnlineStatus('CRIE UMA SALA PRIMEIRO.');
+      return;
+    }
+    const link = `${window.location.origin}${window.location.pathname}?sala=${net.code}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setOnlineStatus(`LINK DA SALA ${net.code} COPIADO.`);
+    } catch {
+      setOnlineStatus(`LINK: ${link}`);
+    }
+  });
+}
+if (ui.btnJoinRoom) {
+  ui.btnJoinRoom.addEventListener('click', () => {
+    const code = ui.inputRoomCode ? ui.inputRoomCode.value : '';
+    setOnlineStatus('ENTRANDO…');
+    netJoinRoom(code).catch(() => {});
+    refreshLobbyUI();
+  });
+}
+if (ui.inputRoomCode) {
+  ui.inputRoomCode.addEventListener('input', () => {
+    ui.inputRoomCode.value = normalizeRoomCode(ui.inputRoomCode.value);
+  });
+}
+if (ui.btnStartOnline) {
+  ui.btnStartOnline.addEventListener('click', () => startOnlineMatch());
+}
+if (ui.btnOnlineBack) {
+  ui.btnOnlineBack.addEventListener('click', () => {
+    netLeave();
+    showOnlinePanel(false);
+    refreshLobbyUI();
+    setOnlineStatus('OFFLINE — CRIE UMA SALA OU ENTRE COM UM CÓDIGO.');
+  });
+}
+
 document.getElementById('btn-play').addEventListener('click', startGame);
 document.getElementById('btn-resume').addEventListener('click', togglePause);
 document.getElementById('btn-endless').addEventListener('click', continueEndless);
@@ -2623,16 +3040,14 @@ function fixedUpdate(h) {
     }
 
     state.spawnTimer -= h;
-    if (state.spawnTimer <= 0) spawnPattern();
+    // Cliente não tem spawner local: parede só nasce do evento spawn do host.
+    if (state.spawnTimer <= 0 && net.role !== 'client') spawnPattern();
 
     updateMovingBoxes();
 
     simulateCharacter(player, h, state.autoplay ? botIntent(player, h) : playerIntent());
 
-    for (const bot of bots) {
-      if (bot.alive) simulateCharacter(bot, h, botIntent(bot, h));
-      else updateDead(bot, h);
-    }
+    for (let bi = 0; bi < bots.length; bi++) stepBot(bots[bi], bi, h);
 
     resolveCharacterCollisions();
 
@@ -2644,10 +3059,7 @@ function fixedUpdate(h) {
     // Jogador eliminado: mundo continua por um instante enquanto ele cai.
     updateMovingBoxes();
     updateDead(player, h);
-    for (const bot of bots) {
-      if (bot.alive) simulateCharacter(bot, h, botIntent(bot, h));
-      else updateDead(bot, h);
-    }
+    for (let bi = 0; bi < bots.length; bi++) stepBot(bots[bi], bi, h);
     resolveCharacterCollisions();
     state.deadTimer -= h;
     if (state.deadTimer <= 0) showDead();
@@ -2810,6 +3222,7 @@ function animate(now) {
     acc = 0;
   }
 
+  netTick(dt);
   updateVisuals(dt);
   updateCamera(dt);
   updateHud();
@@ -2827,6 +3240,17 @@ selectSkin(state.selectedSkin, { silent: true });
 mountMusic();
 setupTouchControls();
 syncRecordHighlight();
+net.maxPlayers = characters.length;
+net.localSkin = () => state.selectedSkin;
+refreshLobbyUI();
+// Link de convite direto: ?sala=XXXX abre o painel e entra na sala sozinho.
+const salaParam = normalizeRoomCode(new URLSearchParams(window.location.search).get('sala') || '');
+if (salaParam.length === 4) {
+  showOnlinePanel(true);
+  if (ui.inputRoomCode) ui.inputRoomCode.value = salaParam;
+  setOnlineStatus(`ENTRANDO NA SALA ${salaParam}…`);
+  netJoinRoom(salaParam).catch(() => {});
+}
 camLook.set(0, 1.15, -3.6);
 camera.position.set(13.2, 4.9, -2.2);
 camera.lookAt(camLook);
@@ -2876,6 +3300,8 @@ window.BlockDash = {
     return { ...quality(), ratio: qualityRatio(), botCount: bots.length, fixed: FIXED };
   },
   bloom,
+  net,
+  startOnlineMatch,
   enterImmersiveMode,
   togglePause,
   getBotBrain() {
@@ -2899,6 +3325,7 @@ window.BlockDash = {
   simulateCharacter,
   resolveCharacterCollisions,
   breakBox,
+  eliminate,
   hitHazard,
   fx,
   pickPattern,

@@ -67,6 +67,30 @@
           <span class="legend-item"><i class="chip laser"></i> laser: elimina ao toque</span>
         </p>
         <button id="btn-play" class="btn primary">JOGAR</button>
+        <button id="btn-online" class="btn online-btn" type="button">JOGAR ONLINE</button>
+
+        <!-- Painel de sala P2P (PeerJS): criar com código, copiar link ou
+             entrar com código (ou direto pela URL ?sala=XXXX). Só aparece no
+             menu; durante a partida quem manda é a simulação sincronizada. -->
+        <div id="online-panel" class="online-panel hidden">
+          <div class="online-row">
+            <button id="btn-create-room" class="btn small" type="button">CRIAR SALA</button>
+            <span id="room-code" class="room-code">----</span>
+            <button id="btn-copy-room" class="btn small ghost" type="button">COPIAR LINK</button>
+          </div>
+          <div class="online-row">
+            <span id="room-count" class="room-count">JOGADORES NA SALA: 1/16</span>
+            <button id="btn-start-online" class="btn small primary" type="button" disabled>INICIAR PARTIDA</button>
+          </div>
+          <div class="online-row">
+            <input id="input-room-code" class="room-input" type="text" maxlength="4" autocomplete="off"
+              autocapitalize="characters" spellcheck="false" placeholder="CÓDIGO"
+              aria-label="Código da sala" />
+            <button id="btn-join-room" class="btn small" type="button">ENTRAR</button>
+          </div>
+          <div id="online-status" class="online-status" role="status">OFFLINE — CRIE UMA SALA OU ENTRE COM UM CÓDIGO.</div>
+          <button id="btn-online-back" class="btn small ghost" type="button">VOLTAR</button>
+        </div>
 
         <!-- Dicas de controle: duas versões, uma por tipo de ponteiro. O CSS
              mostra .controls-desktop em pointer: fine e .controls-mobile em

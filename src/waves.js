@@ -48,6 +48,21 @@ function box(x1, x2, y1, y2, d, extra = {}) {
   };
 }
 
+// PRNG determinístico (mulberry32) para o multiplayer: host e clientes
+// compartilham a mesma semente no início da partida e cada spawn consome a
+// MESMA sequência dos dois lados, então buildPattern(name, wave, rng) gera
+// caixas idênticas em todo mundo sem mandar o layout pela rede.
+export function createSeededRng(seed) {
+  let a = seed >>> 0;
+  return function rng() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export function pickPattern(wave, rng = Math.random) {
   const pool = [];
   const add = (name, weight) => {

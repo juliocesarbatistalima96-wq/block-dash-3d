@@ -813,6 +813,108 @@ button {
   box-shadow: 0 0 20px rgba(46, 230, 255, 0.22);
 }
 
+/* ─────────────── Multiplayer online (painel de sala) ─────────────── */
+.btn.small {
+  padding: 9px 16px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+
+.btn.small:disabled {
+  opacity: 0.4;
+  cursor: default;
+  transform: none;
+}
+
+.btn.ghost {
+  background: rgba(6, 16, 28, 0.55);
+  color: rgba(168, 198, 216, 0.9);
+}
+
+.online-btn {
+  display: block;
+  margin: 10px auto 0;
+  border-color: rgba(255, 209, 102, 0.5);
+  box-shadow: 0 0 18px rgba(255, 209, 102, 0.12);
+}
+
+.online-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(480px, 92vw);
+  max-height: 52vh;
+  overflow-y: auto;
+  margin: 14px auto 0;
+  padding: 14px 16px;
+  border: 1px solid rgba(46, 230, 255, 0.3);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(10, 24, 42, 0.88), rgba(4, 9, 18, 0.9));
+  box-shadow: 0 0 26px rgba(46, 230, 255, 0.14), inset 0 0 22px rgba(46, 230, 255, 0.05);
+}
+
+.online-panel.hidden {
+  display: none;
+}
+
+.online-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.room-code {
+  min-width: 92px;
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  text-align: center;
+  color: var(--gold);
+  text-shadow: 0 0 16px rgba(255, 209, 102, 0.55);
+}
+
+.room-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #a8c6d8;
+}
+
+.room-input {
+  width: 118px;
+  padding: 9px 10px;
+  border: 1px solid rgba(46, 230, 255, 0.4);
+  border-radius: 10px;
+  background: rgba(4, 10, 18, 0.85);
+  color: #dffbff;
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  text-align: center;
+  text-transform: uppercase;
+  outline: none;
+}
+
+.room-input:focus {
+  border-color: var(--cyan);
+  box-shadow: 0 0 16px rgba(46, 230, 255, 0.35);
+}
+
+.online-status {
+  min-height: 14px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-align: center;
+  color: rgba(141, 226, 255, 0.85);
+}
+
 .btn-row {
   display: flex;
   gap: 12px;
