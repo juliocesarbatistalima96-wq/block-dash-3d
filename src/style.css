@@ -950,6 +950,19 @@ button {
   white-space: nowrap;
 }
 
+/* SAIR durante a partida online: abaixo do pause mobile (topo direito),
+   acima dos controles touch (z 32) sem encostar no joystick nem no PULO. */
+.leave-match-btn {
+  position: fixed;
+  top: calc(84px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: manipulation;
+  z-index: 32;
+}
+
 .btn-row {
   display: flex;
   gap: 12px;

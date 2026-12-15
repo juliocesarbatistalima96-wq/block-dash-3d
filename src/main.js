@@ -691,6 +691,7 @@ const ui = {
   btnRetry: document.getElementById('btn-retry'),
   btnLeaveWin: document.getElementById('btn-leave-win'),
   btnLeaveDead: document.getElementById('btn-leave-dead'),
+  btnLeaveMatch: document.getElementById('btn-leave-match'),
   hudAliveMax: document.getElementById('hud-alive-max'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
@@ -2319,7 +2320,25 @@ function exitSpectateToMenu() {
   resetDemo();
   showScreen('menu');
   updateSpectateBar();
+  syncLeaveMatchBtn();
   showToast('SAIU DA SALA');
+}
+
+// SAIR durante a partida: só online, fora do espectador (lá o banner já tem
+// SAIR) e fora da pausa. Sai da sala e volta ao lobby (menu + painel online).
+function syncLeaveMatchBtn() {
+  if (!ui.btnLeaveMatch) return;
+  const show =
+    net.role !== 'offline' &&
+    !state.spectating &&
+    (state.mode === 'playing' || state.mode === 'dying');
+  ui.btnLeaveMatch.style.display = show ? 'inline-flex' : 'none';
+}
+
+function leaveMatchToLobby() {
+  exitSpectateToMenu();
+  showOnlinePanel(true);
+  refreshLobbyUI();
 }
 
 // Por passo fixo: alvo eliminado troca para o próximo humano vivo; sem
@@ -2615,6 +2634,7 @@ function onNetDisconnect() {
 // Envio a 30 Hz a partir do loop de render: host manda snapshot de todos os
 // slots; cliente manda o próprio estado. Fora de partida, nada trafega.
 function netTick(dt) {
+  syncLeaveMatchBtn();
   if (net.role === 'offline') return;
   syncNameTags();
   updateSpectateBar();
@@ -3452,6 +3472,9 @@ if (ui.btnLeaveWin) {
 }
 if (ui.btnLeaveDead) {
   ui.btnLeaveDead.addEventListener('click', () => exitSpectateToMenu());
+}
+if (ui.btnLeaveMatch) {
+  ui.btnLeaveMatch.addEventListener('click', () => leaveMatchToLobby());
 }
 
 document.getElementById('btn-play').addEventListener('click', startGame);
