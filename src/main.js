@@ -2319,6 +2319,7 @@ function exitSpectateToMenu() {
   resetDemo();
   showScreen('menu');
   updateSpectateBar();
+  showToast('SAIU DA SALA');
 }
 
 // Por passo fixo: alvo eliminado troca para o próximo humano vivo; sem
@@ -2474,9 +2475,11 @@ function syncEndScreenButtons() {
       ui.btnRetry.disabled = false;
     }
   }
-  const showLeave = role === 'client';
-  if (ui.btnLeaveWin) ui.btnLeaveWin.style.display = showLeave ? '' : 'none';
-  if (ui.btnLeaveDead) ui.btnLeaveDead.style.display = showLeave ? '' : 'none';
+  // SAIR DA PARTIDA vale para host e cliente: online, sempre ao lado do
+  // REVANCHE/AGUARDANDO; solo, escondido para manter o menu limpo.
+  const showLeave = role !== 'offline';
+  if (ui.btnLeaveWin) ui.btnLeaveWin.style.display = showLeave ? 'inline-flex' : 'none';
+  if (ui.btnLeaveDead) ui.btnLeaveDead.style.display = showLeave ? 'inline-flex' : 'none';
 }
 
 function onAgainClick() {
