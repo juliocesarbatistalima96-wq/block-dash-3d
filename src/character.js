@@ -337,3 +337,47 @@ export function syncShadow(bean, height) {
   bean.shadow.scale.setScalar(s);
   bean.shadowMat.opacity = 0.6 * Math.max(0.12, 1 - height * 0.13);
 }
+
+// Etiqueta de jogador humano no multiplayer (HOST, P2, P3...): sprite com o
+// texto desenhado em canvas, pílula escura com borda neon. main.js anexa ao
+// grupo do bean e remove quando o slot volta a ser bot — cada tag é dona da
+// própria textura/material, descartados junto com ela.
+export function createNameTag(text) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 72;
+  const ctx = canvas.getContext('2d');
+
+  const r = 30;
+  ctx.beginPath();
+  ctx.moveTo(10 + r, 8);
+  ctx.lineTo(246 - r, 8);
+  ctx.arcTo(246, 8, 246, 8 + r, r);
+  ctx.lineTo(246, 64 - r);
+  ctx.arcTo(246, 64, 246 - r, 64, r);
+  ctx.lineTo(10 + r, 64);
+  ctx.arcTo(10, 64, 10, 64 - r, r);
+  ctx.lineTo(10, 8 + r);
+  ctx.arcTo(10, 8, 10 + r, 8, r);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(4, 12, 20, 0.78)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(46, 230, 255, 0.9)';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  ctx.fillStyle = '#dffbff';
+  ctx.font = '700 40px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(text || ''), 128, 38);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.5, 0.42, 1);
+  sprite.renderOrder = 20;
+  sprite.position.y = 1.95;
+  return sprite;
+}

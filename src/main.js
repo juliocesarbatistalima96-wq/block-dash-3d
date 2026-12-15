@@ -10,7 +10,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import { ARENA, PHYS, WAVE, BOT_COLORS, STORAGE, PLAYER_SKINS, wavePace } from './constants.js';
 import { audio } from './audio.js';
-import { createBean, updateBean, syncShadow, applyBeanSkin } from './character.js';
+import { createBean, updateBean, syncShadow, applyBeanSkin, createNameTag } from './character.js';
 import { buildArena } from './arena.js';
 import { pickPattern, buildPattern, createSeededRng } from './waves.js';
 import { createParticles } from './particles.js';
@@ -2066,6 +2066,9 @@ function setRemoteTarget(ch, e) {
   ch.netTarget.y = e.y;
   ch.netTarget.z = e.z;
   ch.netVy = e.vy || 0;
+  ch.netVx = e.vx || 0;
+  ch.netVz = e.vz || 0;
+  ch.netAt = performance.now() / 1000;
   ch.netRun = e.run || 0;
   ch.netFacing = e.facing || 0;
   ch.netDashing = !!e.dashing;
@@ -2078,10 +2081,18 @@ function setRemoteTarget(ch, e) {
 
 function interpolateRemoteChar(ch, h) {
   if (!ch.netTarget) return;
+  // Extrapolação curta: o alvo anda pela velocidade do pacote por até 0,08 s
+  // (idade do snapshot), então o corpo não fica para trás entre pacotes de
+  // 30 Hz. O eixo Z converge mais rápido — é nele que as paredes empurram.
+  const age = ch.netAt ? Math.min(0.08, Math.max(0, performance.now() / 1000 - ch.netAt)) : 0;
+  const tx = ch.netTarget.x + (ch.netVx || 0) * age;
+  const ty = ch.netTarget.y + (ch.netVy || 0) * age;
+  const tz = ch.netTarget.z + (ch.netVz || 0) * age;
   const k = 1 - Math.exp(-h * 12);
-  ch.pos.x += (ch.netTarget.x - ch.pos.x) * k;
-  ch.pos.y += (ch.netTarget.y - ch.pos.y) * k;
-  ch.pos.z += (ch.netTarget.z - ch.pos.z) * k;
+  const kz = 1 - Math.exp(-h * 20);
+  ch.pos.x += (tx - ch.pos.x) * k;
+  ch.pos.y += (ty - ch.pos.y) * k;
+  ch.pos.z += (tz - ch.pos.z) * kz;
   ch.vel.x = 0;
   ch.vel.z = 0;
   ch.vel.y = ch.netVy || 0;
@@ -2094,6 +2105,105 @@ function interpolateRemoteChar(ch, h) {
 // Um bot por passo fixo, conforme o dono do slot: cliente recebe interpolado,
 // slot de cliente no host recebe o estado que o cliente reportou, o resto
 // continua com IA normal.
+// Depenetração de parede para personagem remoto: a latência faz o modelo
+// afundar na caixa entre dois snapshots, mesmo com a física do dono correta.
+// Se o corpo sobrepõe caixa sólida/espinho/quebrável não quebrada, empurra
+// suave para a face frontal (bz + d/2 + radius) — ou pousa no topo quando os
+// pés já estão acima de 70% dele (pulo por cima da parede, não através dela).
+function resolveRemoteWallOverlap(ch) {
+  const radius = PHYS.player.radius;
+  const bodyH = 1.14;
+  for (const wall of walls) {
+    const wz = wall.group.position.z;
+    if (Math.abs(wz - ch.pos.z) > 9) continue;
+    for (const b of wall.boxes) {
+      if (b.broken || b.laser) continue;
+      if (Math.abs(ch.pos.x - b.x) >= b.w / 2 + radius) continue;
+      const bz = wz + b.z;
+      if (Math.abs(ch.pos.z - bz) >= b.d / 2 + radius) continue;
+      const top = b.y + b.h / 2;
+      const bottom = b.y - b.h / 2;
+      if (ch.pos.y >= top || ch.pos.y + bodyH <= bottom) continue;
+      if (ch.pos.y > top * 0.7) {
+        ch.pos.y = top;
+        if (ch.netTarget) ch.netTarget.y = top;
+      } else {
+        ch.pos.z = bz + b.d / 2 + radius;
+        if (ch.netTarget) ch.netTarget.z = ch.pos.z;
+      }
+      return; // um empurrão por passo; o resto se resolve nos próximos
+    }
+  }
+}
+
+function resolveRemoteOverlaps() {
+  if (net.role === 'offline') return;
+  for (let bi = 0; bi < bots.length; bi++) {
+    const bot = bots[bi];
+    if (!bot.alive) continue;
+    if (net.role === 'client') resolveRemoteWallOverlap(bot);
+    else if (net.peerBySlot.has(bi + 1)) resolveRemoteWallOverlap(bot);
+  }
+}
+
+// Etiquetas HOST/P2/P3 sobre os jogadores humanos do online. Bots não têm
+// tag; quando um slot humano volta a ser bot (queda de peer), a tag sai.
+const clientHumanSlots = new Set();
+
+function clearNameTag(ch) {
+  if (!ch || !ch.netTag) return;
+  const sprite = ch.netTag;
+  ch.bean.group.remove(sprite);
+  if (sprite.material) {
+    if (sprite.material.map) sprite.material.map.dispose();
+    sprite.material.dispose();
+  }
+  ch.netTag = null;
+  ch.netTagText = null;
+}
+
+function clearAllNameTags() {
+  for (const ch of characters) clearNameTag(ch);
+}
+
+function setNameTag(ch, text) {
+  if (!ch || !ch.bean) return;
+  if (text == null) {
+    clearNameTag(ch);
+    return;
+  }
+  if (ch.netTag && ch.netTagText === text) return;
+  clearNameTag(ch);
+  const sprite = createNameTag(text);
+  ch.bean.group.add(sprite);
+  ch.netTag = sprite;
+  ch.netTagText = text;
+}
+
+function syncNameTags() {
+  const inMatch = state.mode === 'playing' || state.mode === 'dying';
+  if (net.role === 'offline' || !inMatch) {
+    clearAllNameTags();
+    return;
+  }
+  if (net.role === 'host') {
+    setNameTag(player, 'HOST');
+    for (let bi = 0; bi < bots.length; bi++) {
+      const slot = bi + 1;
+      if (net.peerBySlot.has(slot)) setNameTag(bots[bi], `P${slot + 1}`);
+      else clearNameTag(bots[bi]);
+    }
+    return;
+  }
+  for (let slot = 0; slot < net.maxPlayers; slot++) {
+    const ch = clientCharForSlot(slot);
+    if (!ch) continue;
+    if (slot === 0) setNameTag(ch, 'HOST');
+    else if (slot === net.selfSlot || clientHumanSlots.has(slot)) setNameTag(ch, `P${slot + 1}`);
+    else clearNameTag(ch);
+  }
+}
+
 function stepBot(bot, index, h) {
   if (!bot.alive) {
     updateDead(bot, h);
@@ -2148,6 +2258,8 @@ function onNetSnap(msg) {
     netLastSnapSeq = msg.seq;
   }
   for (const e of msg.p || []) {
+    if (e.id && e.id !== 'host' && !String(e.id).startsWith('bot:')) clientHumanSlots.add(e.slot);
+    else if (e.id && String(e.id).startsWith('bot:')) clientHumanSlots.delete(e.slot);
     if (e.slot === net.selfSlot) continue;
     setRemoteTarget(clientSlotChars.get(e.slot), e);
   }
@@ -2188,12 +2300,14 @@ function startOnlineMatch() {
 function onNetStart(msg) {
   if (net.role !== 'client') return;
   clientRng = createSeededRng(msg.seed >>> 0);
+  clientHumanSlots.clear();
   rebuildClientSlotChars();
   beginOnlineMatch();
 }
 
 function onNetDisconnect() {
   netLeave(true);
+  clearAllNameTags();
   state.mode = 'menu';
   resetDemo();
   showScreen('menu');
@@ -2206,6 +2320,7 @@ function onNetDisconnect() {
 // slots; cliente manda o próprio estado. Fora de partida, nada trafega.
 function netTick(dt) {
   if (net.role === 'offline') return;
+  syncNameTags();
   if (state.mode !== 'playing' && state.mode !== 'dying') {
     netSendAcc = 0;
     return;
@@ -2222,6 +2337,8 @@ function netTick(dt) {
       y: +ch.pos.y.toFixed(3),
       z: +ch.pos.z.toFixed(3),
       vy: +ch.vel.y.toFixed(3),
+      vx: +ch.vel.x.toFixed(3),
+      vz: +ch.vel.z.toFixed(3),
       dashing: ch.dashTime > 0,
       alive: ch.alive,
       run: +ch.runSpeed.toFixed(2),
@@ -2238,6 +2355,8 @@ function netTick(dt) {
       y: +player.pos.y.toFixed(3),
       z: +player.pos.z.toFixed(3),
       vy: +player.vel.y.toFixed(3),
+      vx: +player.vel.x.toFixed(3),
+      vz: +player.vel.z.toFixed(3),
       dashing: player.dashTime > 0,
       alive: player.alive,
       run: +player.runSpeed.toFixed(2),
@@ -2753,6 +2872,7 @@ function startGame() {
   // Recomeço solo abandona a sala online (host incluso): ninguém fica preso
   // num papel fantasma de uma partida que os outros não estão mais jogando.
   if (net.role !== 'offline') netLeave();
+  clearAllNameTags();
   // Gesto do toque em JOGAR: tela cheia e lock de paisagem. Sem suporte, o
   // overlay de retrato segura o jogo até o aparelho deitar.
   void enterImmersiveMode();
@@ -3050,6 +3170,7 @@ function fixedUpdate(h) {
     for (let bi = 0; bi < bots.length; bi++) stepBot(bots[bi], bi, h);
 
     resolveCharacterCollisions();
+    resolveRemoteOverlaps();
 
     if (state.winTimer > 0) {
       state.winTimer -= h;
@@ -3061,6 +3182,7 @@ function fixedUpdate(h) {
     updateDead(player, h);
     for (let bi = 0; bi < bots.length; bi++) stepBot(bots[bi], bi, h);
     resolveCharacterCollisions();
+    resolveRemoteOverlaps();
     state.deadTimer -= h;
     if (state.deadTimer <= 0) showDead();
   }
