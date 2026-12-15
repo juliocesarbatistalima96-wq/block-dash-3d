@@ -1390,6 +1390,37 @@ function simulateCharacter(ch, h, intent) {
       // ou por baixo não mata nem empurra.
       const yPad = hh * (1 - hitInset);
 
+      // Faixa visual fora da hitbox: em caixa larga, hw + r < b.w/2 e o centro
+      // entra no desenho da parede deslizando pela quina sem nunca colidir
+      // (o bean da foto, encostado na quina interna do vão). Se o centro está
+      // dentro do footprint visual — e não é pouso no topo — ejeta pela face
+      // visual mais próxima antes dos testes de colisão de baixo.
+      if (!b.laser && !b.hazard && !b.bounce && !(ch.dashTime > 0 && b.breakable)) {
+        const landingNow =
+          ch.vel.y <= 0.01 && ch.prevY >= top - 0.04 && ch.pos.y <= top + 0.03;
+        if (
+          !landingNow &&
+          Math.abs(ch.pos.x - bx) < b.w / 2 &&
+          Math.abs(ch.pos.z - bz) < b.d / 2 &&
+          ch.pos.y < top - 0.01 &&
+          ch.pos.y + bodyH > bottom + 0.01
+        ) {
+          const vPenX = b.w / 2 - Math.abs(ch.pos.x - bx);
+          const vPenZ = b.d / 2 - Math.abs(ch.pos.z - bz);
+          if (vPenX < vPenZ) {
+            const side = ch.pos.x >= bx ? 1 : -1;
+            ch.pos.x = bx + side * (b.w / 2 + r * 0.55);
+            if (ch.vel.x * side < 0) ch.vel.x = 0;
+          } else {
+            const sideZ = ch.pos.z >= bz ? 1 : -1;
+            ch.pos.z = bz + sideZ * (b.d / 2 + r * 0.55);
+            if (sideZ > 0) ch.vel.z = Math.max(ch.vel.z, wall.speed);
+            else ch.vel.z = Math.min(ch.vel.z, wall.speed);
+          }
+          if (Math.abs(ch.pos.x - bx) >= hw + r || Math.abs(ch.pos.z - bz) >= hd + r) continue;
+        }
+      }
+
       if (Math.abs(ch.pos.x - bx) >= hw + r) continue;
       if (Math.abs(ch.pos.z - bz) >= hd + r) continue;
 
