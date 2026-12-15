@@ -145,6 +145,9 @@ composer.addPass(new OutputPass());
 
 // Bloom por perfil: o BAIXO corta o brilho para poupar fill rate de celular.
 function syncBloom() {
+  // Perfil BAIXO desliga o passe de uma vez: são vários blur em tela cheia na
+  // GPU do celular por frame, e o visual segue limpo sem ele.
+  bloom.enabled = qualityId !== 'low';
   bloom.strength = reduceMotion.matches ? 0.32 : quality().bloom;
 }
 syncBloom();
@@ -699,17 +702,9 @@ function applyQuality(id, { persist = true } = {}) {
   fx.setDensity(q.particles);
   syncBloom();
 
-  // Trocar o tipo de shadow map exige recompilar os shaders que amostram sombra.
+  // Só o flag do shadow map: o Three atualiza o que precisa sozinho, sem
+  // forçar needsUpdate em todos os materiais num traverse da main thread.
   renderer.shadowMap.needsUpdate = true;
-  scene.traverse((obj) => {
-    const mat = obj.material;
-    if (!mat) return;
-    if (Array.isArray(mat)) {
-      for (const m of mat) m.needsUpdate = true;
-    } else {
-      mat.needsUpdate = true;
-    }
-  });
 
   if (ui.btnQuality) ui.btnQuality.textContent = `GRÁFICOS: ${q.label}`;
   if (persist) {
@@ -950,6 +945,11 @@ function updateHud() {
 }
 
 // ───────────────────────────── Física ─────────────────────────────
+// Vetor temporário único dos loops de colisão/partículas: fx.burst e
+// fx.shards só leem pos.x/y/z sincronamente (nunca guardam a referência),
+// então nenhum `new THREE.Vector3` por impacto entra no GC do passo fixo.
+const _tmpVec = new THREE.Vector3();
+
 function tryJump(ch) {
   if (!ch.alive || ch.dashTime > 0 || ch.stun > 0) return false;
   if (!(ch.grounded || ch.coyote > 0)) return false;
@@ -1037,7 +1037,7 @@ function hitHazard(ch, wall, b) {
   ch.vel.y = Math.max(ch.vel.y, PHYS.hazard.knockY);
   ch.vel.x += (Math.random() * 2 - 1) * 2.2;
 
-  const at = new THREE.Vector3(ch.pos.x, ch.pos.y + 0.55, ch.pos.z);
+  const at = _tmpVec.set(ch.pos.x, ch.pos.y + 0.55, ch.pos.z);
   fx.burst(at, 0xff3345, 16, {
     speed: 7,
     up: 6,
@@ -1066,7 +1066,7 @@ function breakBox(wall, b, source) {
   b.broken = true;
   if (b.mesh) b.mesh.visible = false;
 
-  const wp = new THREE.Vector3(b.x, b.y, wall.group.position.z + b.z);
+  const wp = _tmpVec.set(b.x, b.y, wall.group.position.z + b.z);
   fx.shards(wp, 0xffc23a, 18);
   fx.burst(wp, 0xfff3c4, 8, {
     speed: 9,
@@ -1112,7 +1112,7 @@ function eliminate(ch, cause) {
       : finalCause === 'hazard'
         ? 0xff2d3f
         : ch.isPlayer ? 0xe8fbff : ch.color;
-  const burstAt = new THREE.Vector3(ch.pos.x, ch.pos.y + 0.6, ch.pos.z);
+  const burstAt = _tmpVec.set(ch.pos.x, ch.pos.y + 0.6, ch.pos.z);
   fx.burst(burstAt, burstHex, finalCause === 'fence' ? 34 : 22, {
     speed: finalCause === 'fence' ? 9 : 7,
     up: finalCause === 'fence' ? 10 : 8,
@@ -1338,7 +1338,7 @@ function simulateCharacter(ch, h, intent) {
           ch.coyote = 0;
           ch.dashUsed = false;
 
-          const at = new THREE.Vector3(ch.pos.x, ch.pos.y + 0.35, ch.pos.z);
+          const at = _tmpVec.set(ch.pos.x, ch.pos.y + 0.35, ch.pos.z);
           fx.burst(at, 0x1de9b6, 12, {
             speed: 4.5,
             up: 7,
@@ -1525,7 +1525,7 @@ function resolveCharacterCollisions() {
           dasher.bumpCd = 0.25;
           audio.bump(0.45);
         }
-        fx.burst(new THREE.Vector3(victim.pos.x, victim.pos.y + 0.6, victim.pos.z), victim.color, 5, {
+        fx.burst(_tmpVec.set(victim.pos.x, victim.pos.y + 0.6, victim.pos.z), victim.color, 5, {
           speed: 3.4,
           up: 3,
           life: 0.35,
@@ -1699,19 +1699,19 @@ function penalizeLastDecision(bot, wallId = null) {
   return true;
 }
 
-// Reforço positivo: a parede que passou além de bot.z + 1.5 e foi a parede
-// da última decisão vale mais a ação escolhida.
+// Reforço positivo O(1): a decisão guarda a referência direta da parede
+// (wallRef), então conferir a passagem é uma leitura, não uma varredura pelo
+// array walls a cada sub-step de cada bot. Parede já descartada sai da cena
+// (disposeWall remove o grupo), e aí não há o que recompensar.
 function reinforcePassedWalls(bot) {
   if (!bot || bot.isPlayer) return;
   const ld = bot.lastDecision;
   if (!ld || ld.wallId == null) return;
-  for (const wall of walls) {
-    if (wall.id !== ld.wallId) continue;
-    if (wall.group.position.z > bot.pos.z + POS_PASS_Z) {
-      rewardBotAction(ld.kind || 'solid', ld.action || 'stayLow');
-      bot.lastDecision = null;
-      return;
-    }
+  const wall = ld.wallRef;
+  if (!wall || !wall.group || !wall.group.parent) return;
+  if (wall.group.position.z > bot.pos.z + POS_PASS_Z) {
+    rewardBotAction(ld.kind || 'solid', ld.action || 'stayLow');
+    bot.lastDecision = null;
   }
 }
 
@@ -1860,7 +1860,7 @@ function decideBot(bot, dec) {
 
     const kind = threat.wall.name || tb.kind || 'solid';
     action = selectBotAction(bot, kind, feasible);
-    bot.lastDecision = { kind, action, wallId: threat.wall.id };
+    bot.lastDecision = { kind, action, wallId: threat.wall.id, wallRef: threat.wall };
   }
 
   const zHome = 1.5 + (bot.index % 5) * 1.5;
@@ -2526,6 +2526,9 @@ function menuUpdate(h) {
       updateDead(bot, h);
       if (bot.deadTimer > 1.2) {
         placeCharacter(bot, (Math.random() * 2 - 1) * 8.2, demoHomeZ(bot));
+        // Respawn da demo: decisão velha (e wallRef de parede já descartada)
+        // não pode ser recompensada na vida nova do bot.
+        bot.lastDecision = null;
       }
     }
   }
@@ -2872,6 +2875,7 @@ window.BlockDash = {
   qualityState() {
     return { ...quality(), ratio: qualityRatio(), botCount: bots.length, fixed: FIXED };
   },
+  bloom,
   enterImmersiveMode,
   togglePause,
   getBotBrain() {
