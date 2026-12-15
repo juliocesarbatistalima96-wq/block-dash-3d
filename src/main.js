@@ -1279,6 +1279,8 @@ function simulateCharacter(ch, h, intent) {
 
   const P = ch.isPlayer ? PHYS.player : PHYS.bot;
   ch.prevY = ch.pos.y;
+  const prevX = ch.pos.x;
+  const prevZ = ch.pos.z;
 
   // Recarga do dash: som só na borda ready=false→true. A flag por personagem
   // impede repetir o blip enquanto dashCd fica em 0.
@@ -1376,6 +1378,11 @@ function simulateCharacter(ch, h, intent) {
       const inset = ch.dashTime > 0 && b.breakable ? PHYS.dashHitInset : hitInset;
       const hw = (b.w / 2) * inset;
       const hd = (b.d / 2) * inset;
+      // Limite lateral de ejeção: em caixa larga o limite encolhido (hw + r)
+      // cai DENTRO do visual da parede, e o corpo desliza "através" da quina
+      // por dentro do modelo. Ejetar pelo menos até a face visual + folga
+      // mantém o centro fora do footprint desenhado em qualquer largura.
+      const sideBound = Math.max(hw + r, b.w / 2 + r * 0.55);
       const hh = b.h / 2;
       const top = b.y + hh;
       const bottom = b.y - hh;
@@ -1461,9 +1468,21 @@ function simulateCharacter(ch, h, intent) {
 
         if (penX < penZ) {
           const side = ch.pos.x >= bx ? 1 : -1;
-          ch.pos.x = bx + side * (hw + r);
+          ch.pos.x = bx + side * sideBound;
           // Só cancela o componente que entra no bloco; o que sai continua.
           if (ch.vel.x * side < 0) ch.vel.x = 0;
+          // Quina: quem entrou pela frente/trás NÃO desliza para dentro do
+          // canal lateral — segurando diagonal no canto, o corpo era ejetado
+          // pra lateral com o Z ainda dentro da parede e atravessava o bloco
+          // deslizando por dentro da profundidade dele. Volta pra face de
+          // origem; contornar a quina só por fora do footprint continua livre.
+          if (prevZ >= bz + hd + r) {
+            ch.pos.z = bz + hd + r;
+            ch.vel.z = Math.max(ch.vel.z, wall.speed);
+          } else if (prevZ <= bz - hd - r) {
+            ch.pos.z = bz - hd - r;
+            ch.vel.z = Math.min(ch.vel.z, wall.speed);
+          }
         } else {
           if (ch.isPlayer && ch.bumpCd <= 0) {
             const closing = Math.abs(ch.vel.z - wall.speed);
@@ -1482,6 +1501,15 @@ function simulateCharacter(ch, h, intent) {
           } else {
             ch.pos.z = bz - hd - r;
             ch.vel.z = Math.min(ch.vel.z, wall.speed);
+          }
+          // Quina simétrica: quem entrou pela lateral não fura pela frente —
+          // volta também pra face lateral de origem, sem deslizar por dentro.
+          if (prevX >= bx + sideBound) {
+            ch.pos.x = bx + sideBound;
+            if (ch.vel.x < 0) ch.vel.x = 0;
+          } else if (prevX <= bx - sideBound) {
+            ch.pos.x = bx - sideBound;
+            if (ch.vel.x > 0) ch.vel.x = 0;
           }
         }
       }
