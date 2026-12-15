@@ -25,6 +25,7 @@ import {
   netSendStateToHost,
   netBroadcast,
   netBroadcastSnap,
+  netHumanSlots,
   normalizeRoomCode
 } from './net.js';
 
@@ -641,7 +642,11 @@ const state = {
   breakCombo: 0,
   comboTimer: 0,
   quality: qualityId,
-  autoplay: false
+  autoplay: false,
+  // Espectador online: ligado quando o jogador local morre com humano vivo.
+  spectating: false,
+  spectateSlot: -1,
+  spectatePending: false
 };
 
 const ui = {
@@ -678,6 +683,10 @@ const ui = {
   inputRoomCode: document.getElementById('input-room-code'),
   onlineStatus: document.getElementById('online-status'),
   btnStartOnline: document.getElementById('btn-start-online'),
+  spectateBar: document.getElementById('spectate-bar'),
+  spectateLabel: document.getElementById('spectate-label'),
+  btnSpectateSwap: document.getElementById('btn-spectate-swap'),
+  btnSpectateExit: document.getElementById('btn-spectate-exit'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
   winBest: document.getElementById('win-best'),
@@ -1200,6 +1209,9 @@ function eliminate(ch, cause) {
             : 'você caiu no vazio.';
     if (finalCause === 'fence' || finalCause === 'laser') triggerImpact();
     state.deadTimer = 1.15;
+    // Online com outro humano vivo: esta morte vira espectador, não tela final
+    // (quem decide é o fim do deadTimer, no ramo dying do passo fixo).
+    if (net.role !== 'offline' && aliveHumanSlots().length > 0) state.spectatePending = true;
     saveBest();
     updateHud();
   } else {
@@ -2204,6 +2216,110 @@ function syncNameTags() {
   }
 }
 
+// ── Modo espectador (morrer com humano vivo no online) ──
+// O slot do jogador local sai de cena, mas a partida continua: a câmera
+// persegue o humano vivo escolhido e o banner troca/sai à vontade. Quando o
+// último humano cai, stepSpectator encerra e a tela final volta ao normal.
+function spectateChar(slot) {
+  if (net.role === 'host') return hostCharForSlot(slot);
+  if (net.role === 'client') return clientCharForSlot(slot);
+  return null;
+}
+
+function spectateTag(slot) {
+  return slot === 0 ? 'HOST' : `P${slot + 1}`;
+}
+
+function humanSlotsAll() {
+  if (net.role === 'host') return netHumanSlots();
+  if (net.role === 'client') {
+    const slots = new Set([0]);
+    if (net.selfSlot >= 0) slots.add(net.selfSlot);
+    for (const slot of clientHumanSlots) slots.add(slot);
+    return [...slots].sort((a, b) => a - b);
+  }
+  return [];
+}
+
+function aliveHumanSlots() {
+  return humanSlotsAll().filter((slot) => {
+    const ch = spectateChar(slot);
+    return ch && ch.alive;
+  });
+}
+
+function updateSpectateBar() {
+  if (!ui.spectateBar) return;
+  const show =
+    net.role !== 'offline' &&
+    state.spectating &&
+    (state.mode === 'playing' || state.mode === 'dying');
+  ui.spectateBar.classList.toggle('hidden', !show);
+  if (!show) return;
+  if (ui.spectateLabel) {
+    ui.spectateLabel.textContent = `ASSISTINDO: ${spectateTag(state.spectateSlot)}`;
+  }
+  if (ui.btnSpectateSwap) {
+    ui.btnSpectateSwap.style.display = aliveHumanSlots().length > 1 ? '' : 'none';
+  }
+}
+
+function cycleSpectate(dir = 1) {
+  if (!state.spectating) return;
+  const alive = aliveHumanSlots();
+  if (alive.length < 2) return;
+  const idx = Math.max(0, alive.indexOf(state.spectateSlot));
+  state.spectateSlot = alive[(idx + dir + alive.length) % alive.length];
+  updateSpectateBar();
+}
+
+function enterSpectate() {
+  const alive = aliveHumanSlots();
+  state.spectatePending = false;
+  if (!alive.length) {
+    showDead();
+    return;
+  }
+  state.spectating = true;
+  state.spectateSlot = alive[0];
+  state.mode = 'playing';
+  showScreen(null);
+  updateSpectateBar();
+  showToast(`ASSISTINDO: ${spectateTag(state.spectateSlot)}`);
+}
+
+function exitSpectateToMenu() {
+  state.spectating = false;
+  state.spectateSlot = -1;
+  state.spectatePending = false;
+  if (net.role !== 'offline') netLeave();
+  clearAllNameTags();
+  state.mode = 'menu';
+  resetDemo();
+  showScreen('menu');
+  updateSpectateBar();
+}
+
+// Por passo fixo: alvo eliminado troca para o próximo humano vivo; sem
+// humano vivo, o espectador recebe a tela final (quem assiste já morreu).
+// Devolve true quando encerrou (o chamador pula o resto do passo).
+function stepSpectator() {
+  if (!state.spectating) return false;
+  const alive = aliveHumanSlots();
+  if (!alive.length) {
+    state.spectating = false;
+    state.spectateSlot = -1;
+    updateSpectateBar();
+    showDead();
+    return true;
+  }
+  if (!alive.includes(state.spectateSlot)) {
+    state.spectateSlot = alive[0];
+    updateSpectateBar();
+  }
+  return false;
+}
+
 function stepBot(bot, index, h) {
   if (!bot.alive) {
     updateDead(bot, h);
@@ -2321,6 +2437,7 @@ function onNetDisconnect() {
 function netTick(dt) {
   if (net.role === 'offline') return;
   syncNameTags();
+  updateSpectateBar();
   if (state.mode !== 'playing' && state.mode !== 'dying') {
     netSendAcc = 0;
     return;
@@ -2648,6 +2765,10 @@ window.addEventListener('keydown', (e) => {
     if (state.mode === 'dead' || state.mode === 'win') startGame();
     return;
   }
+  if (state.spectating && (code === 'ArrowLeft' || code === 'ArrowRight')) {
+    cycleSpectate(code === 'ArrowRight' ? 1 : -1);
+    return;
+  }
 
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
     keys.add(code);
@@ -2825,6 +2946,9 @@ function resetGame() {
   state.deadTimer = 0;
   state.deadReason = '';
   state.endless = false;
+  state.spectating = false;
+  state.spectateSlot = -1;
+  state.spectatePending = false;
   state.shake = 0;
   state.fovKick = 0;
   state.deaths.length = 0;
@@ -2995,6 +3119,9 @@ function menuUpdate(h) {
 
 function showDead() {
   state.mode = 'dead';
+  state.spectating = false;
+  state.spectateSlot = -1;
+  state.spectatePending = false;
   saveBest();
   saveBotBrain();
   ui.deadReason.textContent = state.deadReason;
@@ -3006,6 +3133,9 @@ function showDead() {
 
 function showWin() {
   state.mode = 'win';
+  state.spectating = false;
+  state.spectateSlot = -1;
+  state.spectatePending = false;
   saveBest();
   saveBotBrain();
   audio.victory();
@@ -3114,6 +3244,13 @@ if (ui.btnOnlineBack) {
   });
 }
 
+if (ui.btnSpectateSwap) {
+  ui.btnSpectateSwap.addEventListener('click', () => cycleSpectate(1));
+}
+if (ui.btnSpectateExit) {
+  ui.btnSpectateExit.addEventListener('click', () => exitSpectateToMenu());
+}
+
 document.getElementById('btn-play').addEventListener('click', startGame);
 document.getElementById('btn-resume').addEventListener('click', togglePause);
 document.getElementById('btn-endless').addEventListener('click', continueEndless);
@@ -3171,6 +3308,7 @@ function fixedUpdate(h) {
 
     resolveCharacterCollisions();
     resolveRemoteOverlaps();
+    if (stepSpectator()) return;
 
     if (state.winTimer > 0) {
       state.winTimer -= h;
@@ -3184,7 +3322,10 @@ function fixedUpdate(h) {
     resolveCharacterCollisions();
     resolveRemoteOverlaps();
     state.deadTimer -= h;
-    if (state.deadTimer <= 0) showDead();
+    if (state.deadTimer <= 0) {
+      if (state.spectatePending) enterSpectate();
+      else showDead();
+    }
   }
 
   for (let i = walls.length - 1; i >= 0; i--) {
@@ -3285,7 +3426,8 @@ function updateCamera(dt) {
     camDesired.set(Math.cos(a) * 13.2, 4.9 + Math.sin(visualTime * 0.36) * 0.45, Math.sin(a) * 13.2 - 2.2);
     camTarget.set(0, 1.15, -3.6);
   } else {
-    const p = player.pos;
+    const spectated = state.spectating ? spectateChar(state.spectateSlot) : null;
+    const p = spectated && spectated.alive ? spectated.pos : player.pos;
     camDesired.set(p.x * 0.55, 6.4 + Math.max(-1, p.y) * 0.28, p.z + 9.8);
     camTarget.set(p.x * 0.72, 1.2 + Math.max(0, p.y) * 0.4, p.z - 5.5);
   }
@@ -3424,6 +3566,8 @@ window.BlockDash = {
   bloom,
   net,
   startOnlineMatch,
+  spectateChar,
+  aliveHumanSlots,
   enterImmersiveMode,
   togglePause,
   getBotBrain() {

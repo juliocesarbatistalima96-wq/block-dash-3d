@@ -204,6 +204,15 @@
       </button>
     </div>
 
+    <!-- BANNER DO ESPECTADOR: só no multiplayer, quando o jogador local morre
+         e ainda há humano vivo. Fica acima do dock de música (bottom maior),
+         então não sobrepõe o mini-player em landscape. -->
+    <div id="spectate-bar" class="spectate-bar hidden">
+      <span id="spectate-label" class="spectate-label">ASSISTINDO: HOST</span>
+      <button id="btn-spectate-swap" class="btn small" type="button">TROCAR</button>
+      <button id="btn-spectate-exit" class="btn small ghost" type="button">SAIR</button>
+    </div>
+
     <!-- MUSIC MINI (player YouTube via IFrame API; container fica montado no DOM) -->
     <div id="music-dock" class="music-dock">
       <div id="music-panel" class="music-panel">

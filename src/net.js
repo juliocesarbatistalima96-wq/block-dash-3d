@@ -376,6 +376,14 @@ export function netBroadcastSnap(msg) {
   }
 }
 
+// Slots humanos conhecidos por esta ponta. No host é exato (0 + clientes);
+// no cliente a lista vem dos snapshots (ids que não são bot:), montada no
+// main.js — aqui volta vazia para não inventar gente que não chegou ainda.
+export function netHumanSlots() {
+  if (net.role === 'host') return [0, ...net.peerBySlot.keys()].sort((a, b) => a - b);
+  return [];
+}
+
 export function netLeave(silent = false) {
   const peer = net.peer;
   net.role = 'offline';
