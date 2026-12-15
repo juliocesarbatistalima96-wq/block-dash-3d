@@ -171,6 +171,13 @@
           <span class="touch-btn-sub">DASH NO AR</span>
         </button>
       </div>
+      <!-- Pausa exclusiva do mobile: vive dentro de #touch-controls, então só
+           existe durante a partida (.on) e nunca por cima de menu/fim de jogo.
+           O toque chama o mesmo togglePause() do ESC e do botão RETOMAR. -->
+      <button id="btn-pause-mobile" class="touch-pause" type="button" aria-label="Pausar partida" title="Pausar">
+        <span class="touch-pause-bar" aria-hidden="true"></span>
+        <span class="touch-pause-bar" aria-hidden="true"></span>
+      </button>
     </div>
 
     <!-- MUSIC MINI (player YouTube via IFrame API; container fica montado no DOM) -->

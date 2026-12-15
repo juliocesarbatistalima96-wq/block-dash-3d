@@ -415,6 +415,50 @@ button {
   box-shadow: 0 0 32px rgba(46, 230, 255, 0.4);
 }
 
+/* Pausa mobile: canto superior direito, fora do alcance do polegar esquerdo
+   (joystick) e do direito-baixo (PULO/DASH). display só liga em pointer:
+   coarse na regra #touch-controls.on mais abaixo; z-index 6 o coloca acima
+   do stick (2) e do botão de pulo (5) dentro do stacking context do
+   container. pointer-events: auto porque o container é none — só o botão
+   captura o toque, sem passar pelo canvas nem pela zona do joystick. */
+.touch-pause {
+  display: none;
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  width: 48px;
+  height: 48px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0;
+  border: 1px solid rgba(46, 230, 255, 0.42);
+  border-radius: 14px;
+  background: radial-gradient(circle at 35% 30%, rgba(18, 66, 88, 0.9), rgba(4, 14, 24, 0.92));
+  box-shadow: 0 0 22px rgba(46, 230, 255, 0.18);
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+  z-index: 6;
+}
+
+.touch-pause-bar {
+  width: 6px;
+  height: 20px;
+  border-radius: 3px;
+  background: #dffbff;
+  box-shadow: 0 0 10px rgba(46, 230, 255, 0.8);
+}
+
+.touch-pause:active {
+  transform: scale(0.94);
+  box-shadow: 0 0 32px rgba(46, 230, 255, 0.4);
+}
+
 /* Só ponteiro grosso (dedo/caneta) recebe os controles. O hint de teclado
    some nesse caso: no touch ele não descreve nada útil. */
 @media (pointer: coarse) {
@@ -429,6 +473,18 @@ button {
     padding: 0 22px calc(18px + env(safe-area-inset-bottom, 0px));
     pointer-events: none;
     z-index: 30;
+  }
+
+  /* O botão de pausa só aparece em partida (container .on) e só no touch.
+     TEMPO e RECORDE recuam 76px para abrir o canto superior direito sem
+     sobreposição em paisagem (Galaxy M55 incluso). */
+  #touch-controls.on .touch-pause {
+    display: flex;
+  }
+
+  .hud-time,
+  .hud-best {
+    right: 76px;
   }
 
   #hud-hint,

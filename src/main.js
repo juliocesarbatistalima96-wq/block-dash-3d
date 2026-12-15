@@ -1017,11 +1017,9 @@ function tryDash(ch, dx, dz) {
 // A eliminação só vem depois, se o corpo cair da plataforma ou tocar no laser.
 function hitHazard(ch, wall, b) {
   if (ch.hazardCd > 0) return;
-  // Bot que alcançou um bloco de espinho: a ação da última decisão perde peso.
-  if (!ch.isPlayer) {
-    const ld = ch.lastDecision;
-    penalizeBotAction(ld ? ld.kind || b.kind : b.kind, ld ? ld.action : 'stayLow');
-  }
+  // Bot que alcançou um bloco de espinho: a ação da decisão daquela parede
+  // perde peso (uma vez só — a decisão é limpa no reforço).
+  if (!ch.isPlayer) penalizeLastDecision(ch, wall.id);
   ch.hazardCd = PHYS.hazard.cooldown;
   ch.stun = PHYS.hazard.stun;
   ch.dashTime = 0;
@@ -1101,10 +1099,7 @@ function breakBox(wall, b, source) {
 function eliminate(ch, cause) {
   if (!ch.alive) return;
   // Bot eliminado: a ação da última decisão perde peso.
-  if (!ch.isPlayer) {
-    const ld = ch.lastDecision;
-    penalizeBotAction(ld ? ld.kind || 'solid' : 'solid', ld ? ld.action : 'stayLow');
-  }
+  if (!ch.isPlayer) penalizeLastDecision(ch);
   const finalCause = cause || ch.lastCause || 'void';
   ch.lastCause = finalCause;
   ch.alive = false;
@@ -1556,8 +1551,26 @@ const NEG_REDISTRIBUTE = 0.08;
 const POS_INCREASE = 0.14;
 const POS_PASS_Z = 1.5;
 
+// Kinds do cérebro: os nomes de padrão de onda (wall.name) — low, gap,
+// breakable, spikes, laser, hazardgate, sliding, sweeper, gauntlet são os
+// pedidos; o restante da rotação normal entra junto para nenhum padrão ficar
+// fora do aprendizado. Todo kind nasce com peso 1 nas quatro ações.
+const BRAIN_KINDS = [
+  'low', 'gap', 'breakable', 'spikes', 'laser', 'hazardgate', 'sliding',
+  'sweeper', 'gauntlet', 'highhole', 'double', 'glassgate', 'trampoline',
+  'slalom', 'stairs', 'floatingSpike', 'maze', 'mix', 'solid'
+];
+
+function defaultActionWeights() {
+  const w = {};
+  for (const a of BOT_ACTIONS) w[a] = DEFAULT_ACTION_WEIGHT;
+  return w;
+}
+
 function createDefaultBrain() {
-  return { generation: 0, successCount: 0, weights: {} };
+  const weights = {};
+  for (const kind of BRAIN_KINDS) weights[kind] = defaultActionWeights();
+  return { generation: 0, successCount: 0, weights };
 }
 
 function loadBotBrain() {
@@ -1569,7 +1582,18 @@ function loadBotBrain() {
         const brain = createDefaultBrain();
         if (Number.isFinite(parsed.generation)) brain.generation = parsed.generation;
         if (Number.isFinite(parsed.successCount)) brain.successCount = parsed.successCount;
-        if (parsed.weights && typeof parsed.weights === 'object') brain.weights = parsed.weights;
+        if (parsed.weights && typeof parsed.weights === 'object') {
+          for (const [kind, saved] of Object.entries(parsed.weights)) {
+            if (!saved || typeof saved !== 'object') continue;
+            const w = defaultActionWeights();
+            for (const a of BOT_ACTIONS) {
+              if (Number.isFinite(saved[a])) {
+                w[a] = Math.max(MIN_ACTION_WEIGHT, Math.min(MAX_ACTION_WEIGHT, saved[a]));
+              }
+            }
+            brain.weights[kind] = w;
+          }
+        }
         return brain;
       }
     }
@@ -1627,29 +1651,58 @@ function rewardBotAction(kind, action) {
   scheduleBotBrainSave();
 }
 
-function selectBotAction(bot, kind) {
+// Escolha da ação: combina os pesos do cérebro com a skill do bot sobre o
+// conjunto viável para a ameaça da vez (mascaramento por física). Com
+// probabilidade igual à skill, o bot explora o cérebro e pega a ação viável
+// de maior peso; fora isso, sorteia proporcional ao peso. Veterano quase
+// sempre faz o que o cérebro já aprendeu; novato explora mais — e o reforço
+// (positivo ou negativo) é que move os pesos.
+function selectBotAction(bot, kind, feasible = BOT_ACTIONS) {
+  const options = feasible.filter((a) => BOT_ACTIONS.includes(a));
+  const pool = options.length ? options : BOT_ACTIONS;
   const w = brainKindWeights(kind);
-  // Combina o peso atual com a skill individual do bot: skill alta soma peso.
-  const skillBoost = 0.5 + bot.skill;
-  const eff = {};
-  let total = 0;
-  for (const a of BOT_ACTIONS) {
-    const base = typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
-    eff[a] = base * skillBoost;
-    total += eff[a];
+  const skill = Math.max(0, Math.min(1, Number(bot.skill) || 0));
+
+  if (Math.random() < skill) {
+    let best = -Infinity;
+    for (const a of pool) {
+      const value = typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
+      if (value > best) best = value;
+    }
+    const winners = pool.filter(
+      (a) => (typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT) === best
+    );
+    return winners[Math.floor(Math.random() * winners.length)];
   }
-  if (total <= 0) return BOT_ACTIONS[0];
+
+  let total = 0;
+  for (const a of pool) total += typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
+  if (total <= 0) return pool[0];
   let r = Math.random() * total;
-  for (const a of BOT_ACTIONS) {
-    r -= eff[a];
+  for (const a of pool) {
+    r -= typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
     if (r < 0) return a;
   }
-  return BOT_ACTIONS[BOT_ACTIONS.length - 1];
+  return pool[pool.length - 1];
+}
+
+// Reforço negativo atribuído à última decisão: penaliza a ação salva e limpa
+// a decisão para o mesmo erro não contar duas vezes (espinho → eliminação).
+// Se `wallId` for informado, só penaliza quando a decisão era para aquela
+// parede — espinho de uma parede não pode queimar crédito de outra.
+function penalizeLastDecision(bot, wallId = null) {
+  const ld = bot ? bot.lastDecision : null;
+  if (!ld) return false;
+  if (wallId != null && ld.wallId != null && ld.wallId !== wallId) return false;
+  penalizeBotAction(ld.kind || 'solid', ld.action || 'stayLow');
+  bot.lastDecision = null;
+  return true;
 }
 
 // Reforço positivo: a parede que passou além de bot.z + 1.5 e foi a parede
 // da última decisão vale mais a ação escolhida.
 function reinforcePassedWalls(bot) {
+  if (!bot || bot.isPlayer) return;
   const ld = bot.lastDecision;
   if (!ld || ld.wallId == null) return;
   for (const wall of walls) {
@@ -1680,7 +1733,9 @@ function saveBotBrain() {
 
 function resetBotBrain() {
   botBrain = createDefaultBrain();
+  for (const bot of bots) bot.lastDecision = null;
   saveBotBrain();
+  updateHud();
 }
 
 // ───────────────────────────── IA dos bots ─────────────────────────────
@@ -1775,11 +1830,38 @@ function decideBot(bot, dec) {
     }
   }
 
-  // Cérebro: ação sorteada por peso (peso atual combinado com a skill do
-  // bot) e salva como última decisão { kind, action, wallId }.
-  const kind = threat ? threat.b.kind : 'solid';
-  const action = selectBotAction(bot, kind);
-  bot.lastDecision = { kind, action, wallId: threat ? threat.wall.id : null };
+  // Cérebro: a ação sai por seleção ponderada pelos pesos do padrão da parede
+  // (wall.name) combinada com a skill, restrita ao que a física da ameaça
+  // permite agora — pulo só com o topo alcançável, dash só em bloco quebrável
+  // ou no vão aéreo, dodgeX só quando existe faixa segura, stayLow quando dá
+  // para passar por baixo (ou quando nada mais é viável). A decisão fica salva
+  // para o reforço: penaliza no espinho/eliminação, recompensa quando a parede
+  // passa. Sem ameaça, a decisão pendente não é apagada — quem passou foi a
+  // última parede, não uma nova.
+  const safeX = threat ? findSafeX(px, pz, r, bot) : px;
+  let action = 'stayLow';
+  if (threat) {
+    const tb = threat.b;
+    const tTop = tb.y + tb.h / 2;
+    const tLaserBottom = tb.laser ? tb.y - tb.h / 2 : Infinity;
+    const feasible = [];
+    if (
+      !tb.bounce &&
+      bot.grounded &&
+      (tTop <= 1.25 || (tb.laser && tLaserBottom <= 1.15) || tb.kind === 'holeBottom')
+    ) {
+      feasible.push('jump');
+    }
+    if (bot.dashCd <= 0 && (tb.breakable || (tb.kind === 'holeBottom' && !bot.grounded))) {
+      feasible.push('dash');
+    }
+    if (Math.abs(safeX - px) > 0.35) feasible.push('dodgeX');
+    if ((tb.laser && tLaserBottom > 1.15) || feasible.length === 0) feasible.push('stayLow');
+
+    const kind = threat.wall.name || tb.kind || 'solid';
+    action = selectBotAction(bot, kind, feasible);
+    bot.lastDecision = { kind, action, wallId: threat.wall.id };
+  }
 
   const zHome = 1.5 + (bot.index % 5) * 1.5;
   if (!threat || threatGap > 4.5) {
@@ -1794,29 +1876,27 @@ function decideBot(bot, dec) {
     dec.mz = 0;
   }
 
-  const safeX = threat ? findSafeX(px, pz, r, bot) : px;
   dec.mx = Math.max(-1, Math.min(1, (safeX - px) * 1.8));
 
   if (!threat) return;
 
   const b = threat.b;
-  const roll = Math.random();
-
   if (b.laser) {
     // Laser oscilante: usa a altura atual da caixa. Se o fundo já passou da
-    // altura do corpo (~1.15), passa por baixo de pé; se está baixo, pula.
+    // altura do corpo (~1.15), passa por baixo de pé; se está baixo, a ação
+    // sorteada do cérebro decide o pulo.
     const laserBottom = b.y - b.h / 2;
     if (laserBottom > 1.15) return;
-    if (threatGap < 2.5 && threatGap > -0.5 && bot.grounded && roll < bot.skill) {
+    if (threatGap < 2.5 && threatGap > -0.5 && bot.grounded && action === 'jump') {
       dec.jump = true;
     }
     return;
   }
 
   if (b.kind === 'holeBottom') {
-    if (threatGap < 3.9 && threatGap > 1.2 && bot.grounded && roll < 0.4 + bot.skill * 0.55) {
+    if (threatGap < 3.9 && threatGap > 1.2 && bot.grounded && action === 'jump') {
       dec.jump = true;
-    } else if (!bot.grounded && bot.dashCd <= 0 && threatGap < 1.1 && roll < bot.skill) {
+    } else if (!bot.grounded && bot.dashCd <= 0 && threatGap < 1.1 && action === 'dash') {
       dec.dash = true;
       dec.dx = 0;
       dec.dz = -1;
@@ -1825,9 +1905,7 @@ function decideBot(bot, dec) {
   }
 
   if (b.breakable) {
-    const speedFactor = Math.min(1, threat.wall.speed / WAVE.maxSpeed);
-    const chance = bot.dashSkill * (1 - speedFactor * bot.dashRisk);
-    if (threatGap < 2.9 && threatGap > -0.1 && bot.dashCd <= 0 && roll < chance) {
+    if (threatGap < 2.9 && threatGap > -0.1 && bot.dashCd <= 0 && action === 'dash') {
       dec.dash = true;
       dec.dx = 0;
       dec.dz = -1;
@@ -1845,7 +1923,7 @@ function decideBot(bot, dec) {
       // contato. O 1.0 de folga cobre a latência de reação do bot.
       const lead = 0.11 * threat.wall.speed + 1.0;
       const jitter = bot.jumpError * (Math.random() * 2 - 1);
-      if (threatGap < lead + jitter && threatGap > -0.15 && bot.grounded) {
+      if (threatGap < lead + jitter && threatGap > -0.15 && bot.grounded && action === 'jump') {
         dec.jump = true;
       }
     }
@@ -1859,7 +1937,7 @@ function decideBot(bot, dec) {
   const top = b.y + b.h / 2;
   if (top <= 1.2) {
     const lead = 2.5 + bot.jumpError * (Math.random() * 2 - 1);
-    if (threatGap < lead && threatGap > -0.4 && bot.grounded && roll < 0.5 + bot.skill * 0.5) {
+    if (threatGap < lead && threatGap > -0.4 && bot.grounded && action === 'jump') {
       dec.jump = true;
     }
   }
@@ -2188,6 +2266,7 @@ function setupTouchControls() {
   const stick = document.getElementById('touch-stick');
   const knob = document.getElementById('touch-knob');
   const jumpBtn = document.getElementById('touch-jump');
+  const pauseBtn = document.getElementById('btn-pause-mobile');
   if (!zone || !stick || !knob || !jumpBtn) return;
 
   const RADIUS = 46;
@@ -2262,6 +2341,30 @@ function setupTouchControls() {
   resetTouchStick = reset;
   // Mesma entrada do Espaço: pulo no chão/coyote, dash quando está no ar.
   bindPress(jumpBtn, playerSpace);
+
+  // Pausa mobile: mesmo togglePause() do ESC/P e do RETOMAR — sem segundo
+  // sistema. O pointerdown pausa na hora (sem esperar o click soltar o dedo);
+  // um click logo em seguida é ignorado para não pausar e retomar na mesma
+  // batida. Click sozinho (teclado, clique sintético) também pausa.
+  if (pauseBtn) {
+    let lastToggleAt = 0;
+    pauseBtn.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      event.stopPropagation();
+      lastToggleAt = Date.now();
+      keys.clear();
+      reset();
+      togglePause();
+    });
+    pauseBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (Date.now() - lastToggleAt < 500) return;
+      lastToggleAt = Date.now();
+      keys.clear();
+      reset();
+      togglePause();
+    });
+  }
 }
 
 // ───────────────────────────── Fluxo de jogo ─────────────────────────────
@@ -2770,6 +2873,11 @@ window.BlockDash = {
     return { ...quality(), ratio: qualityRatio(), botCount: bots.length, fixed: FIXED };
   },
   enterImmersiveMode,
+  togglePause,
+  getBotBrain() {
+    return JSON.parse(JSON.stringify(botBrain));
+  },
+  resetBotBrain,
   syncRotationPause,
   mediaGate,
   rotationState() {
