@@ -385,6 +385,8 @@ const HAZARD_EDGE_BASE = new THREE.Color(0xff6a7a);
 
 // ───────────────────────────── Paredes ─────────────────────────────
 const walls = [];
+// Sequência para id estável de cada parede (usado pelo cérebro do bot).
+let wallSeq = 0;
 
 // Só os blocos especiais têm visual fixo; low/tall/holeBottom/holeTop usam a
 // cor sorteada para a parede inteira em createWall.
@@ -496,7 +498,9 @@ function createWall(data, speed) {
   }
 
   scene.add(group);
-  return { group, boxes: data.boxes, speed, name: data.name };
+  const wall = { group, boxes: data.boxes, speed, name: data.name };
+  wall.id = `${data.name || 'wall'}-${(wallSeq += 1)}`;
+  return wall;
 }
 
 function disposeWall(wall) {
@@ -545,6 +549,7 @@ function createCharacter(isPlayer, color, index) {
     bumpCd: 0,
     lastCause: 'void',
     preferredX: 0,
+    lastDecision: null,
     aiTimer: 0,
     dec: { mx: 0, mz: 0, jump: false, dash: false, dx: 0, dz: -1 }
   };
@@ -575,6 +580,7 @@ function placeCharacter(ch, x, z) {
   ch.trailTimer = 0;
   ch.bumpCd = 0;
   ch.lastCause = 'void';
+  ch.lastDecision = null;
   ch.dec.mx = 0;
   ch.dec.mz = 0;
   ch.dec.jump = false;
@@ -629,6 +635,7 @@ const ui = {
   wave: document.getElementById('hud-wave'),
   time: document.getElementById('hud-time'),
   best: document.getElementById('hud-best'),
+  botGen: document.getElementById('bot-gen'),
   mute: document.getElementById('hud-mute'),
   toast: document.getElementById('toast'),
   killFeed: document.getElementById('kill-feed'),
@@ -644,6 +651,7 @@ const ui = {
   menuBest: document.getElementById('menu-best'),
   skinHint: document.getElementById('skin-hint'),
   btnQuality: document.getElementById('btn-quality'),
+  btnBotReset: document.getElementById('btn-bot-reset'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
   winBest: document.getElementById('win-best'),
@@ -924,7 +932,7 @@ function triggerImpact() {
 }
 
 // updateHud roda todo frame; só toca no DOM quando o texto exibido muda.
-const hudCache = { alive: '', wave: '', time: '', best: '' };
+const hudCache = { alive: '', wave: '', time: '', best: '', gen: '' };
 
 function setHudText(node, key, value) {
   if (hudCache[key] === value) return;
@@ -938,6 +946,7 @@ function updateHud() {
   setHudText(ui.wave, 'wave', String(state.wave));
   setHudText(ui.time, 'time', state.time.toFixed(1));
   setHudText(ui.best, 'best', state.bestTime > 0 ? fmt(state.bestTime) : '—');
+  if (ui.botGen) setHudText(ui.botGen, 'gen', String(botBrain.generation));
 }
 
 // ───────────────────────────── Física ─────────────────────────────
@@ -1008,6 +1017,11 @@ function tryDash(ch, dx, dz) {
 // A eliminação só vem depois, se o corpo cair da plataforma ou tocar no laser.
 function hitHazard(ch, wall, b) {
   if (ch.hazardCd > 0) return;
+  // Bot que alcançou um bloco de espinho: a ação da última decisão perde peso.
+  if (!ch.isPlayer) {
+    const ld = ch.lastDecision;
+    penalizeBotAction(ld ? ld.kind || b.kind : b.kind, ld ? ld.action : 'stayLow');
+  }
   ch.hazardCd = PHYS.hazard.cooldown;
   ch.stun = PHYS.hazard.stun;
   ch.dashTime = 0;
@@ -1086,6 +1100,11 @@ function breakBox(wall, b, source) {
 
 function eliminate(ch, cause) {
   if (!ch.alive) return;
+  // Bot eliminado: a ação da última decisão perde peso.
+  if (!ch.isPlayer) {
+    const ld = ch.lastDecision;
+    penalizeBotAction(ld ? ld.kind || 'solid' : 'solid', ld ? ld.action : 'stayLow');
+  }
   const finalCause = cause || ch.lastCause || 'void';
   ch.lastCause = finalCause;
   ch.alive = false;
@@ -1523,6 +1542,147 @@ function resolveCharacterCollisions() {
   }
 }
 
+// ───────────────────────────── Bot brain (cérebro Q-learning) ─────────────────────────────
+// O cérebro do bot vive em localStorage (blockdash_bot_brain_v1): pesos por
+// kind de parede e por ação, mais geração e contagem de sucessos. A decisão
+// de ação é sorteada por peso combinado com a skill individual do bot.
+const BOT_BRAIN_KEY = STORAGE.botBrain || 'blockdash_bot_brain_v1';
+const BOT_ACTIONS = ['jump', 'dash', 'dodgeX', 'stayLow'];
+const DEFAULT_ACTION_WEIGHT = 1;
+const MIN_ACTION_WEIGHT = 0.15;
+const MAX_ACTION_WEIGHT = 3.5;
+const NEG_DECAY = 0.25;
+const NEG_REDISTRIBUTE = 0.08;
+const POS_INCREASE = 0.14;
+const POS_PASS_Z = 1.5;
+
+function createDefaultBrain() {
+  return { generation: 0, successCount: 0, weights: {} };
+}
+
+function loadBotBrain() {
+  try {
+    const raw = localStorage.getItem(BOT_BRAIN_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const brain = createDefaultBrain();
+        if (Number.isFinite(parsed.generation)) brain.generation = parsed.generation;
+        if (Number.isFinite(parsed.successCount)) brain.successCount = parsed.successCount;
+        if (parsed.weights && typeof parsed.weights === 'object') brain.weights = parsed.weights;
+        return brain;
+      }
+    }
+  } catch {
+    /* storage indisponível: cérebro padrão */
+  }
+  return createDefaultBrain();
+}
+
+let botBrain = loadBotBrain();
+
+function brainKindWeights(kind) {
+  if (!botBrain.weights[kind]) {
+    const w = {};
+    for (const a of BOT_ACTIONS) w[a] = DEFAULT_ACTION_WEIGHT;
+    botBrain.weights[kind] = w;
+  }
+  // Garante as quatro ações mesmo em cérebro carregado de um formato antigo.
+  const w = botBrain.weights[kind];
+  for (const a of BOT_ACTIONS) {
+    if (typeof w[a] !== 'number') w[a] = DEFAULT_ACTION_WEIGHT;
+  }
+  return w;
+}
+
+function brainActionWeight(kind, action) {
+  const w = brainKindWeights(kind);
+  return typeof w[action] === 'number' ? w[action] : DEFAULT_ACTION_WEIGHT;
+}
+
+function setBrainActionWeight(kind, action, value) {
+  const w = brainKindWeights(kind);
+  w[action] = Math.max(MIN_ACTION_WEIGHT, Math.min(MAX_ACTION_WEIGHT, value));
+}
+
+// A ação da decisão pesa menos; as alternativas ganham +0.08 (redistribuição).
+function penalizeBotAction(kind, action) {
+  const w = brainKindWeights(kind);
+  for (const a of BOT_ACTIONS) {
+    const cur = typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
+    if (a === action) {
+      w[a] = Math.max(MIN_ACTION_WEIGHT, cur - NEG_DECAY);
+    } else {
+      w[a] = Math.min(MAX_ACTION_WEIGHT, cur + NEG_REDISTRIBUTE);
+    }
+  }
+  botBrain.generation++;
+  scheduleBotBrainSave();
+}
+
+// A decisão anterior vale mais; clamp no topo.
+function rewardBotAction(kind, action) {
+  setBrainActionWeight(kind, action, brainActionWeight(kind, action) + POS_INCREASE);
+  botBrain.successCount++;
+  scheduleBotBrainSave();
+}
+
+function selectBotAction(bot, kind) {
+  const w = brainKindWeights(kind);
+  // Combina o peso atual com a skill individual do bot: skill alta soma peso.
+  const skillBoost = 0.5 + bot.skill;
+  const eff = {};
+  let total = 0;
+  for (const a of BOT_ACTIONS) {
+    const base = typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
+    eff[a] = base * skillBoost;
+    total += eff[a];
+  }
+  if (total <= 0) return BOT_ACTIONS[0];
+  let r = Math.random() * total;
+  for (const a of BOT_ACTIONS) {
+    r -= eff[a];
+    if (r < 0) return a;
+  }
+  return BOT_ACTIONS[BOT_ACTIONS.length - 1];
+}
+
+// Reforço positivo: a parede que passou além de bot.z + 1.5 e foi a parede
+// da última decisão vale mais a ação escolhida.
+function reinforcePassedWalls(bot) {
+  const ld = bot.lastDecision;
+  if (!ld || ld.wallId == null) return;
+  for (const wall of walls) {
+    if (wall.id !== ld.wallId) continue;
+    if (wall.group.position.z > bot.pos.z + POS_PASS_Z) {
+      rewardBotAction(ld.kind || 'solid', ld.action || 'stayLow');
+      bot.lastDecision = null;
+      return;
+    }
+  }
+}
+
+// Persistência com debounce (~2 s) para não custar FPS no loop; o fim da
+// partida chama saveBotBrain diretamente.
+let botBrainSaveTimer = null;
+function scheduleBotBrainSave() {
+  if (botBrainSaveTimer) clearTimeout(botBrainSaveTimer);
+  botBrainSaveTimer = setTimeout(saveBotBrain, 2000);
+}
+function saveBotBrain() {
+  botBrainSaveTimer = null;
+  try {
+    localStorage.setItem(BOT_BRAIN_KEY, JSON.stringify(botBrain));
+  } catch {
+    /* sem storage: o cérebro vale só para a sessão */
+  }
+}
+
+function resetBotBrain() {
+  botBrain = createDefaultBrain();
+  saveBotBrain();
+}
+
 // ───────────────────────────── IA dos bots ─────────────────────────────
 function findSafeX(px, pz, r, bot) {
   let bestX = px;
@@ -1615,6 +1775,12 @@ function decideBot(bot, dec) {
     }
   }
 
+  // Cérebro: ação sorteada por peso (peso atual combinado com a skill do
+  // bot) e salva como última decisão { kind, action, wallId }.
+  const kind = threat ? threat.b.kind : 'solid';
+  const action = selectBotAction(bot, kind);
+  bot.lastDecision = { kind, action, wallId: threat ? threat.wall.id : null };
+
   const zHome = 1.5 + (bot.index % 5) * 1.5;
   if (!threat || threatGap > 4.5) {
     if (pz > zHome + 1) dec.mz = -1;
@@ -1705,6 +1871,7 @@ function botIntent(bot, h) {
     bot.aiTimer = bot.reaction * (0.75 + Math.random() * 0.55);
     decideBot(bot, bot.dec);
   }
+  reinforcePassedWalls(bot);
   return bot.dec;
 }
 
@@ -2275,6 +2442,7 @@ function menuUpdate(h) {
 function showDead() {
   state.mode = 'dead';
   saveBest();
+  saveBotBrain();
   ui.deadReason.textContent = state.deadReason;
   ui.deadWave.textContent = String(state.wave);
   ui.deadTime.textContent = fmt(state.time);
@@ -2285,6 +2453,7 @@ function showDead() {
 function showWin() {
   state.mode = 'win';
   saveBest();
+  saveBotBrain();
   audio.victory();
   ui.winWave.textContent = String(state.wave);
   ui.winTime.textContent = fmt(state.time);
@@ -2308,6 +2477,7 @@ document.getElementById('btn-endless').addEventListener('click', continueEndless
 document.getElementById('btn-again').addEventListener('click', startGame);
 document.getElementById('btn-retry').addEventListener('click', startGame);
 document.getElementById('btn-quality').addEventListener('click', cycleQuality);
+if (ui.btnBotReset) ui.btnBotReset.addEventListener('click', resetBotBrain);
 
 // ───────────────────────────── Passo fixo ─────────────────────────────
 // Blocos móveis: posição derivada do tempo de simulação, não acumulada. A

@@ -17,9 +17,10 @@ const SFX_VOL_KEY = 'bd3d.sfx.volume';
 const OPEN_KEY = 'bd3d.music.open';
 const LAST_QUERY_KEY = 'bd3d.music.lastQuery';
 
-// Host no-cookie: o embed não grava cookie de rastreio até o play e reduz
-// bloqueio por política de privacidade/extensão.
-const YT_HOST = 'https://www.youtube-nocookie.com';
+// Host oficial do embed. A variante no-cookie respondia sem origin na primeira
+// navegação do iframe e era uma das origens do erro 153; com o src montado à mão
+// (origin + enablejsapi na URL) o host oficial é o que fecha o handshake.
+const YT_HOST = 'https://www.youtube.com';
 const YT_SRC = 'https://www.youtube.com/iframe_api';
 
 const DEFAULT_QUERY = 'funk mix';
@@ -88,6 +89,11 @@ let searchQueueLabel = '';
 // fallbackTries zera quando o player confirma PLAYING (ou numa busca nova).
 let fallbackCursor = 0;
 let fallbackTries = 0;
+
+// Quantas vezes o player foi recriado para corrigir origem (erro 153). Teto de
+// 2: se a origem está certa e o erro persiste, o problema é bloqueio do iframe
+// (extensão/rede), não URL — insistir só pisca o painel.
+let playerRebuilds = 0;
 
 const SEARCH_MAX_IDS = 10;
 
@@ -166,6 +172,33 @@ function resolveOrigin() {
   const origin = String(window.location.origin || '');
   if (!origin || origin === 'null' || origin.startsWith('file:')) return '';
   return origin;
+}
+
+// Src do embed montado à mão. origin e enablejsapi precisam estar já na PRIMEIRA
+// navegação: quando o YT.Player cria o iframe sozinho, o src inicial sai sem
+// origin e o YouTube responde 153 (origem/referrer ausente) — foi exatamente o
+// que acontecia em https://*.vercel.app. Aqui o iframe é construído antes de
+// instanciar o player, então a navegação inicial já carrega a origem do site.
+function buildEmbedSrc(videoId, origin) {
+  const id = VIDEO_ID_RE.test(String(videoId)) ? String(videoId) : FALLBACK_VIDEOS[0].id;
+  const params = new URLSearchParams();
+  params.set('enablejsapi', '1');
+  params.set('playsinline', '1');
+  params.set('rel', '0');
+  params.set('modestbranding', '1');
+  if (origin) params.set('origin', origin);
+  return `${YT_HOST}/embed/${id}?${params.toString()}`;
+}
+
+// Vídeo que o iframe carrega antes do onReady: o que o jogador deixou salvo, se
+// for ID direto; senão o primeiro fallback. loadInitial troca em seguida por cue.
+function pickInitialVideoId() {
+  const saved = readLastQuery();
+  if (saved) {
+    const parsed = parseInput(saved);
+    if (parsed.kind === 'video') return parsed.id;
+  }
+  return FALLBACK_VIDEOS[0].id;
 }
 
 function setStatus(text, sticky = false) {
@@ -304,14 +337,26 @@ function loadYouTubeApi() {
   });
 }
 
-// O YT.Player troca o div pelo iframe mantendo o id. O atributo precisa entrar
-// antes da navegação: chamamos já na construção, no onReady e num retry curto,
-// porque a troca acontece de forma assíncrona.
+// Acha o iframe do player em qualquer um dos dois formatos: o nosso (id
+// music-player-embed) ou o que o YT.Player criaria por conta própria.
+function embedFrame() {
+  const owned = document.getElementById('music-player-embed');
+  if (owned && owned.tagName === 'IFRAME') return owned;
+  const slot = document.getElementById('music-player-frame');
+  if (!slot) return null;
+  if (slot.tagName === 'IFRAME') return slot;
+  const child = slot.querySelector('iframe');
+  return child && child.tagName === 'IFRAME' ? child : null;
+}
+
+// O YT.Player pode trocar o elemento por outro iframe em versões antigas da API;
+// os atributos de política são reaplicados no onReady e num retry curto.
 function applyIframePolicy(attempt = 0) {
-  const frame = document.getElementById('music-player-frame');
-  if (frame && frame.tagName === 'IFRAME') {
+  const frame = embedFrame();
+  if (frame) {
     frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
     frame.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
+    frame.setAttribute('allowfullscreen', '');
     return true;
   }
   if (attempt < 25) setTimeout(() => applyIframePolicy(attempt + 1), 80);
@@ -409,6 +454,13 @@ function handlePlayerError(code) {
   const hint = `YOUTUBE ERRO ${code}: ${hints[code] || 'falha de reprodução.'}`;
 
   if (!RECOVERABLE_ERRORS.has(code)) {
+    // 153 = origem/referrer ausente. Com um site http(s) válido, recriar o
+    // player com origin explícita resolve; sem origem (file://) não há o que
+    // fazer além de avisar.
+    if (code === 153 && resolveOrigin() && rebuildPlayerForOrigin()) {
+      setStatus('ERRO 153 — RECRIANDO O PLAYER COM A ORIGEM DO SITE…', true);
+      return;
+    }
     setStatus(hint, true);
     return;
   }
@@ -431,23 +483,36 @@ function handlePlayerError(code) {
   setStatus(`${hint} — SEM CANDIDATOS NA FILA E FALLBACK ESGOTADO.`, true);
 }
 
+// Cria o iframe à mão e só então instancia o player. O src nasce com
+// enablejsapi + playsinline + origin, então a primeira navegação do iframe já é
+// a que o YouTube valida contra o referrer do site — sem isso o embed responde
+// 153 e o painel fica morto em produção.
 function createYtPlayer() {
   const YT = window.YT;
   if (!YT || !YT.Player) return null;
 
+  const slot = document.getElementById('music-player-frame');
+  if (!slot) return null;
+
   const origin = resolveOrigin();
+
+  const frame = document.createElement('iframe');
+  frame.id = 'music-player-embed';
+  frame.className = 'music-player-embed';
+  frame.title = 'YouTube Mini Player';
+  frame.setAttribute('frameborder', '0');
+  frame.setAttribute('scrolling', 'no');
+  // Política de referrer e permissões antes da navegação: é o par que o YouTube
+  // consulta para liberar o embed por origem.
+  frame.referrerPolicy = 'strict-origin-when-cross-origin';
+  frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  frame.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
+  frame.setAttribute('allowfullscreen', '');
+  frame.src = buildEmbedSrc(pickInitialVideoId(), origin);
+  slot.replaceChildren(frame);
+
   const config = {
-    width: '100%',
-    height: '155',
     host: YT_HOST,
-    playerVars: {
-      autoplay: 0,
-      controls: 1,
-      modestbranding: 1,
-      rel: 0,
-      playsinline: 1,
-      enablejsapi: 1
-    },
     events: {
       onReady: (e) => {
         ytPlayer = e.target;
@@ -464,29 +529,41 @@ function createYtPlayer() {
         }
       },
       onStateChange: (e) => {
-        // Play/pause/next são do player nativo; nada a reafirmar aqui. PLAYING
-        // (1) é a única prova de que o ID atual tocou: zera a contagem da
-        // rotação para o próximo erro começar a fila do zero.
+        // PLAYING (1) é a única prova de que o ID atual tocou: zera a contagem
+        // da rotação para o próximo erro começar a fila do zero.
         if (Number(e?.data) === 1) fallbackTries = 0;
       },
       onError: (e) => {
-        // 150/153 vêm de embed sem referrer ou vídeo restrito; o painel segue
-        // montado pra próxima tentativa não perder o iframe.
         handlePlayerError(Number(e?.data) || 0);
       }
     }
   };
 
-  // Sem origin em file:// (origin "null" vira erro 153). Com http(s), origin e
-  // playerVars.origin viajam no src do iframe e destravam o embed.
-  if (origin) {
-    config.origin = origin;
-    config.playerVars.origin = origin;
-  }
+  // O host e a origin também vão no config: quando o player adota um iframe já
+  // existente a API ignora width/height, mas mantém esses campos para o
+  // postMessage de origem.
+  if (origin) config.origin = origin;
 
-  const player = new YT.Player('music-player-frame', config);
+  const player = new YT.Player(frame, config);
   applyIframePolicy();
   return player;
+}
+
+// Um erro 153 com origem válida normalmente é iframe criado sem origin (aba
+// antiga, cache de build velho). Recriar o player uma vez resolve sem recarregar
+// a página; depois disso o bloqueio é externo e insistir só pisca o painel.
+function rebuildPlayerForOrigin() {
+  if (playerRebuilds >= 2) return false;
+  playerRebuilds += 1;
+  try {
+    ytPlayer?.destroy?.();
+  } catch {
+    // player já destruído/inválido: o iframe é substituído logo abaixo.
+  }
+  ytPlayer = null;
+  ytReady = false;
+  const created = createYtPlayer();
+  return Boolean(created);
 }
 
 // Enfileira os candidatos e tenta tocar o primeiro que o player aceitar.

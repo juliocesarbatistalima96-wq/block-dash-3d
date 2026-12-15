@@ -114,7 +114,8 @@ export const STORAGE = {
   bestTime: 'blockdash3d.bestTime',
   bestWave: 'blockdash3d.bestWave',
   selectedSkin: 'blockdash3d.selectedSkin',
-  quality: 'blockdash3d.quality'
+  quality: 'blockdash3d.quality',
+  botBrain: 'blockdash_bot_brain_v1'
 };
 
 // Skins do jogador. Desbloqueio é permanente: unlockWave é comparado com o
