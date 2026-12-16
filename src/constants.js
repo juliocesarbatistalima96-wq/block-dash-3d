@@ -130,7 +130,12 @@ export const PLAYER_SKINS = [
   { id: 'knight', name: 'CAVALEIRO', tier: 'ÉPICO', unlockWave: 1, body: 0xcfd8e3, shirt: 0xffc23a, pants: 0x4a5568, shoes: 0xd97706, trail: 0xffd166, hat: 'knight', back: 'shield' },
   { id: 'astro', name: 'ASTRONAUTA', tier: 'ÉPICO', unlockWave: 1, body: 0xf1f5f9, shirt: 0x9d4edd, pants: 0xe2e8f0, shoes: 0x7c3aed, trail: 0xc06bff, hat: 'astro', back: 'jetpack' },
   { id: 'dragon', name: 'DRAGÃO NEON', tier: 'LENDÁRIO', unlockWave: 1, body: 0x1a1625, shirt: 0xff2638, pants: 0x110e1b, shoes: 0xff6b35, trail: 0xff2d6f, hat: 'horns', back: 'wings' },
-  { id: 'king', name: 'REI SUPREMO', tier: 'MÍTICO', unlockWave: 1, body: 0xffd6b8, shirt: 0xffd166, pants: 0x7f1d1d, shoes: 0xf59e0b, trail: 0xffe066, hat: 'crown', back: 'cape' }
+  { id: 'king', name: 'REI SUPREMO', tier: 'MÍTICO', unlockWave: 1, body: 0xffd6b8, shirt: 0xffd166, pants: 0x7f1d1d, shoes: 0xf59e0b, trail: 0xffe066, hat: 'crown', back: 'cape' },
+  { id: 'pirate', name: 'PIRATA NEON', tier: 'RARO', unlockWave: 1, body: 0xf4c29f, shirt: 0xb91c1c, pants: 0x1e293b, shoes: 0x0f172a, trail: 0xff5e7a, hat: 'pirate', back: 'katana' },
+  { id: 'samurai', name: 'SAMURAI', tier: 'ÉPICO', unlockWave: 1, body: 0xffd2b3, shirt: 0xdc2626, pants: 0x18181b, shoes: 0xfbbf24, trail: 0xff3d6e, hat: 'samurai', back: 'katana' },
+  { id: 'wizard', name: 'MAGO ARCANA', tier: 'ÉPICO', unlockWave: 1, body: 0xe2e8f0, shirt: 0x6d28d9, pants: 0x3b0764, shoes: 0xa855f7, trail: 0xc06bff, hat: 'wizard', back: 'cape' },
+  { id: 'yeti', name: 'YETI ÁRTICO', tier: 'LENDÁRIO', unlockWave: 1, body: 0xf8fafc, shirt: 0xe0f2fe, pants: 0x38bdf8, shoes: 0x0284c7, trail: 0x7dd3fc, hat: 'yeti', back: null },
+  { id: 'thunder', name: 'DEUS DO TROVÃO', tier: 'MÍTICO', unlockWave: 1, body: 0xffedd5, shirt: 0xfef08a, pants: 0x1d4ed8, shoes: 0xf59e0b, trail: 0x38bdf8, hat: 'halo', back: 'wings' }
 ];
 
 // Paleta dos bots offline: mesmas peças completas, distribuídas em rodízio
@@ -143,5 +148,10 @@ export const BOT_SKINS = [
   { id: 'bot-steel', name: 'BOT STEEL', tier: 'ÉPICO', unlockWave: 1, body: 0xdfe6ee, shirt: 0x8d99ae, pants: 0x2b2d42, shoes: 0xef233c, trail: 0x9bb7d4, hat: 'knight', back: 'shield' },
   { id: 'bot-bubble', name: 'BOT BUBBLE', tier: 'ÉPICO', unlockWave: 1, body: 0xffd6e0, shirt: 0xff70a6, pants: 0xffffff, shoes: 0x9d4edd, trail: 0xffb3d9, hat: 'astro', back: 'jetpack' },
   { id: 'bot-sunset', name: 'BOT SUNSET', tier: 'LENDÁRIO', unlockWave: 1, body: 0xffc078, shirt: 0xff8500, pants: 0x3a0ca3, shoes: 0xf72585, trail: 0xff9e5e, hat: 'cap', back: 'wings' },
-  { id: 'bot-royal', name: 'BOT ROYAL', tier: 'MÍTICO', unlockWave: 1, body: 0xffe5b4, shirt: 0x3a86ff, pants: 0x8338ec, shoes: 0xffbe0b, trail: 0xffd166, hat: 'crown', back: 'cape' }
+  { id: 'bot-royal', name: 'BOT ROYAL', tier: 'MÍTICO', unlockWave: 1, body: 0xffe5b4, shirt: 0x3a86ff, pants: 0x8338ec, shoes: 0xffbe0b, trail: 0xffd166, hat: 'crown', back: 'cape' },
+  { id: 'bot-pirate', name: 'BOT PIRATE', tier: 'RARO', unlockWave: 1, body: 0xf4c29f, shirt: 0xb91c1c, pants: 0x1e293b, shoes: 0x0f172a, trail: 0xff5e7a, hat: 'pirate', back: 'katana' },
+  { id: 'bot-samurai', name: 'BOT SAMURAI', tier: 'ÉPICO', unlockWave: 1, body: 0xffd2b3, shirt: 0xdc2626, pants: 0x18181b, shoes: 0xfbbf24, trail: 0xff3d6e, hat: 'samurai', back: 'katana' },
+  { id: 'bot-wizard', name: 'BOT WIZARD', tier: 'ÉPICO', unlockWave: 1, body: 0xe2e8f0, shirt: 0x6d28d9, pants: 0x3b0764, shoes: 0xa855f7, trail: 0xc06bff, hat: 'wizard', back: 'cape' },
+  { id: 'bot-yeti', name: 'BOT YETI', tier: 'LENDÁRIO', unlockWave: 1, body: 0xf8fafc, shirt: 0xe0f2fe, pants: 0x38bdf8, shoes: 0x0284c7, trail: 0x7dd3fc, hat: 'yeti', back: null },
+  { id: 'bot-thunder', name: 'BOT THUNDER', tier: 'MÍTICO', unlockWave: 1, body: 0xffedd5, shirt: 0xfef08a, pants: 0x1d4ed8, shoes: 0xf59e0b, trail: 0x38bdf8, hat: 'halo', back: 'wings' }
 ];

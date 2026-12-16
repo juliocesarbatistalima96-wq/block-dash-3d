@@ -131,6 +131,9 @@ const WAVE_BG = [
   new THREE.Color(0x0b0514), new THREE.Color(0x02120f), new THREE.Color(0x0e0810),
   new THREE.Color(0x040a1a), new THREE.Color(0x0a0412)
 ];
+// Céu vibrante do lobby: no menu o fundo puxa pro azul-índigo; ao começar a
+// partida o lerp devolve sozinho pro matiz da onda (sem corte seco).
+const MENU_SKY = new THREE.Color(0x0c1b3a);
 const WAVE_HEMI = [
   new THREE.Color(0x3b6fa8), new THREE.Color(0x4a4f9e), new THREE.Color(0x3b8fa0),
   new THREE.Color(0x6a4ab0), new THREE.Color(0x3ba07a), new THREE.Color(0xa05a4a),
@@ -837,7 +840,7 @@ function isSkinUnlocked(skin) {
 function applySkinToPlayer(skin) {
   applyBeanSkin(player.bean, skin);
   player.trailColor = skin.trail;
-  player.bean.group.rotation.y = 0;
+  player.bean.group.rotation.y = Math.PI;
 }
 
 function selectSkin(id, { silent = false } = {}) {
@@ -904,7 +907,7 @@ function mountSkinPicker() {
     dot.type = 'button';
     dot.className = 'skin-dot';
     dot.dataset.skin = skin.id;
-    dot.dataset.unlock = `ONDA ${skin.unlockWave}`;
+    dot.dataset.tier = skin.tier || '';
     dot.style.setProperty('--skin-color', `#${skin.shirt.toString(16).padStart(6, '0')}`);
 
     // Cadeado sutil nas bloqueadas; o CSS esconde quando a bolinha perde .locked.
@@ -3767,10 +3770,11 @@ function updateVisuals(dt) {
   EDGE_MAT.hazard.color.copy(HAZARD_EDGE_BASE).multiplyScalar(1.7 + (hazardPulse - 0.8) * 1.1);
   SPIKE_MAT.emissiveIntensity = 1.05 + (hazardPulse - 0.8) * 0.9;
 
-  // Cada onda puxa o ambiente para um matiz diferente, de forma sutil.
+  // Cada onda puxa o ambiente para um matiz diferente, de forma sutil; no
+  // menu o céu é o azul-índigo vibrante do palco do lobby.
   const wi = (state.wave - 1) % WAVE_BG.length;
   const tintK = 1 - Math.exp(-2.4 * dt);
-  scene.background.lerp(WAVE_BG[wi], tintK);
+  scene.background.lerp(state.mode === 'menu' ? MENU_SKY : WAVE_BG[wi], tintK);
   scene.fog.color.copy(scene.background);
   arenaRefs.hemi.color.lerp(WAVE_HEMI[wi], tintK);
   arenaRefs.dir.color.lerp(WAVE_DIR[wi], tintK);
@@ -3788,16 +3792,14 @@ function updateCamera(dt) {
     // Bean do jogador no centro da arena, parado, para a troca de skin ser
     // visível em tempo real atrás do painel do menu. A órbita é deslocada para
     // trás para enquadrar também a faixa onde a demo acontece.
-    player.pos.set(0, 0, 0);
+    player.pos.set(0, 0.44, 0);
     player.vel.set(0, 0, 0);
     player.runSpeed = 0;
     player.grounded = true;
-    // Vitrine do lobby: câmera frontal-3/4 próxima enquadrando o bean inteiro
-    // no centro (bots da demo ao fundo). O giro é do personagem — automático
-    // suave quando ninguém está arrastando, manual enquanto arrasta.
-    if (!lobbyDragging) player.bean.group.rotation.y += dt * 0.75;
-    camDesired.set(0, 2.35, 4.6);
-    camTarget.set(0, 1.05, 0);
+    // Palco do lobby: boneco de frente pra câmera sobre o pódio elevado, sem
+    // giro automático — só o arrasto horizontal gira (drag no canvas).
+    camDesired.set(0, 1.75, 3.2);
+    camTarget.set(0, 0.92, 0);
     if (arenaRefs.podium) {
       arenaRefs.podium.visible = true;
       const pulse = Math.sin(visualTime * 2.2);
@@ -3899,8 +3901,8 @@ if (salaParam.length === 4) {
   setOnlineStatus(`ENTRANDO NA SALA ${salaParam}…`);
   netJoinRoom(salaParam).catch(() => {});
 }
-camLook.set(0, 1.05, 0);
-camera.position.set(0, 2.35, 4.6);
+camLook.set(0, 0.92, 0);
+camera.position.set(0, 1.75, 3.2);
 camera.lookAt(camLook);
 
 window.addEventListener('resize', () => {

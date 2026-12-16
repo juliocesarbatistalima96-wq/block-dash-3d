@@ -236,9 +236,10 @@ export function buildArena(scene) {
     }
   }
 
-  // ---------- Pódio holográfico da vitrine (lobby) ----------
-  // Anel neon sob o bean no centro da arena; o main.js liga só no menu e
-  // pulsa as opacidades. Fica no grupo da arena, sem custo quando oculto.
+  // ---------- Palco da vitrine (lobby) ----------
+  // Pódio elevado de dois degraus com bordas luminosas ciano/dourada sob o
+  // bean, mais um SpotLight dedicado de frente/cima. O grupo inteiro (luz
+  // inclusa) só é visível no menu — o main.js alterna podium.visible.
   const podiumOuterMat = new THREE.MeshBasicMaterial({
     color: 0x2ee6ff, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false
   });
@@ -250,19 +251,32 @@ export function buildArena(scene) {
     color: 0x2ee6ff, transparent: true, opacity: 0.1, depthWrite: false
   });
   const podium = new THREE.Group();
-  const podiumDisc = new THREE.Mesh(new THREE.CircleGeometry(1.12, 48), podiumDiscMat);
+  const stepMat = new THREE.MeshStandardMaterial({ color: 0x0d1d31, roughness: 0.55, metalness: 0.35 });
+  const step1 = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.7, 0.22, 40), stepMat);
+  step1.position.y = 0.11;
+  step1.receiveShadow = true;
+  const step2 = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.22, 40), stepMat);
+  step2.position.y = 0.33;
+  step2.receiveShadow = true;
+  podium.add(step1, step2);
+  const podiumDisc = new THREE.Mesh(new THREE.CircleGeometry(1.15, 48), podiumDiscMat);
   podiumDisc.rotation.x = -Math.PI / 2;
-  podiumDisc.position.y = 0.015;
+  podiumDisc.position.y = 0.445;
   podiumDisc.renderOrder = 2;
-  const podiumOuter = new THREE.Mesh(new THREE.RingGeometry(1.12, 1.42, 56), podiumOuterMat);
-  podiumOuter.rotation.x = -Math.PI / 2;
-  podiumOuter.position.y = 0.02;
+  const podiumOuter = new THREE.Mesh(new THREE.TorusGeometry(1.53, 0.035, 8, 56), podiumOuterMat);
+  podiumOuter.rotation.x = Math.PI / 2;
+  podiumOuter.position.y = 0.22;
   podiumOuter.renderOrder = 3;
-  const podiumGold = new THREE.Mesh(new THREE.RingGeometry(0.78, 0.88, 48), podiumGoldMat);
-  podiumGold.rotation.x = -Math.PI / 2;
-  podiumGold.position.y = 0.025;
+  const podiumGold = new THREE.Mesh(new THREE.TorusGeometry(1.13, 0.035, 8, 48), podiumGoldMat);
+  podiumGold.rotation.x = Math.PI / 2;
+  podiumGold.position.y = 0.44;
   podiumGold.renderOrder = 3;
   podium.add(podiumDisc, podiumOuter, podiumGold);
+  const spot = new THREE.SpotLight(0xffffff, 110, 30, 0.55, 0.7, 1.8);
+  spot.position.set(2.5, 6.5, 5);
+  spot.target.position.set(0, 1, 0);
+  podium.add(spot);
+  podium.add(spot.target);
   podium.visible = false;
   group.add(podium);
 

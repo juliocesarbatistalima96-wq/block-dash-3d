@@ -68,7 +68,20 @@ const ACC_GEO = {
   wingBlade: new THREE.BoxGeometry(0.09, 0.55, 0.03),
   cape: new THREE.BoxGeometry(0.62, 0.85, 0.04),
   capeCollar: new THREE.BoxGeometry(0.44, 0.12, 0.06),
-  button: new THREE.SphereGeometry(0.06, 10, 8)
+  button: new THREE.SphereGeometry(0.06, 10, 8),
+  brimDisc: new THREE.CylinderGeometry(0.53, 0.55, 0.05, 20),
+  trim: new THREE.TorusGeometry(0.53, 0.022, 6, 28),
+  emblem: new THREE.SphereGeometry(0.07, 10, 8),
+  flap: new THREE.BoxGeometry(0.16, 0.28, 0.035),
+  crescent: new THREE.TorusGeometry(0.16, 0.035, 8, 20, Math.PI * 1.25),
+  wizardCone: new THREE.ConeGeometry(0.34, 0.72, 18),
+  wizardTip: new THREE.ConeGeometry(0.11, 0.34, 12),
+  wizardBrim: new THREE.CylinderGeometry(0.52, 0.54, 0.04, 20),
+  wizardBand: new THREE.TorusGeometry(0.3, 0.035, 8, 22),
+  iceHorn: new THREE.ConeGeometry(0.07, 0.5, 10),
+  furCap: new THREE.SphereGeometry(0.3, 16, 12),
+  halo: new THREE.TorusGeometry(0.24, 0.035, 10, 28),
+  gem: new THREE.OctahedronGeometry(0.05, 0)
 };
 
 function accMesh(geo, mat, x = 0, y = 0, z = 0) {
@@ -148,6 +161,91 @@ function buildHorns(mats) {
     const base = accMesh(ACC_GEO.tip, mats.shoes, side * 0.22, -0.1, 0);
     base.scale.setScalar(1.5);
     g.add(base);
+  }
+  return g;
+}
+
+// Tricórnio pirata: copa baixa, aba larga virada com filete dourado e
+// emblema branco na frente.
+function buildPirate(mats) {
+  const g = new THREE.Group();
+  g.add(accMesh(ACC_GEO.dome, mats.pants, 0, -0.34, 0));
+  const brim = accMesh(ACC_GEO.brimDisc, mats.pants, 0, -0.12, 0);
+  brim.rotation.x = 0.06;
+  g.add(brim);
+  const trim = accMesh(ACC_GEO.trim, CROWN_GOLD_MAT, 0, -0.1, 0);
+  trim.rotation.x = Math.PI / 2 + 0.06;
+  g.add(trim);
+  const emblem = accMesh(ACC_GEO.emblem, MAT_SHARED.steel, 0, -0.14, -0.5);
+  emblem.scale.set(1.4, 1, 0.4);
+  g.add(emblem);
+  return g;
+}
+
+// Elmo kabuto: tigela de aço, abas de pescoço nas laterais/trás e a meia-lua
+// dourada em pé na frente (maedate), marca registrada do samurai.
+function buildSamurai() {
+  const g = new THREE.Group();
+  g.add(accMesh(ACC_GEO.domeBig, MAT_SHARED.steel, 0, -0.33, 0));
+  for (const side of [-1, 1]) {
+    const flap = accMesh(ACC_GEO.flap, MAT_SHARED.steel, side * 0.32, -0.34, 0.08);
+    flap.rotation.z = -side * 0.4;
+    flap.rotation.x = 0.15;
+    g.add(flap);
+  }
+  const backFlap = accMesh(ACC_GEO.flap, MAT_SHARED.steel, 0, -0.34, 0.32);
+  backFlap.rotation.x = 0.35;
+  backFlap.scale.x = 1.8;
+  g.add(backFlap);
+  const crescent = accMesh(ACC_GEO.crescent, CROWN_GOLD_MAT, 0, 0.16, -0.06);
+  crescent.rotation.z = Math.PI * 0.87; // abertura da lua para baixo
+  g.add(crescent);
+  g.add(accMesh(ACC_GEO.slit, MAT_SHARED.dark, 0, -0.27, -0.365));
+  return g;
+}
+
+// Chapéu cônico de mago: aba larga, faixa do tênis e ponta virada.
+function buildWizard(mats) {
+  const g = new THREE.Group();
+  const brim = accMesh(ACC_GEO.wizardBrim, mats.shirt, 0, -0.14, 0);
+  brim.rotation.x = 0.05;
+  g.add(brim);
+  const cone = accMesh(ACC_GEO.wizardCone, mats.shirt, 0, 0.18, 0);
+  cone.rotation.z = 0.12;
+  g.add(cone);
+  const tip = accMesh(ACC_GEO.wizardTip, mats.shirt, 0.14, 0.46, 0);
+  tip.rotation.z = 1.15;
+  g.add(tip);
+  const band = accMesh(ACC_GEO.wizardBand, mats.shoes, 0, -0.06, 0);
+  band.rotation.x = Math.PI / 2;
+  g.add(band);
+  return g;
+}
+
+// Yeti: touca de pelo branco e par de chifres de gelo pontudos para os lados.
+function buildYeti(mats) {
+  const g = new THREE.Group();
+  const fur = accMesh(ACC_GEO.furCap, mats.skin, 0, -0.04, 0);
+  fur.scale.set(1, 0.55, 1);
+  g.add(fur);
+  for (const side of [-1, 1]) {
+    const horn = accMesh(ACC_GEO.iceHorn, mats.pants, side * 0.27, 0.02, 0);
+    horn.rotation.z = -side * 0.5;
+    horn.rotation.x = -0.12;
+    g.add(horn);
+  }
+  return g;
+}
+
+// Auréola dourada flutuante com três gemas ao redor do anel.
+function buildHalo() {
+  const g = new THREE.Group();
+  const ring = accMesh(ACC_GEO.halo, CROWN_GOLD_MAT, 0, 0.16, 0);
+  ring.rotation.x = Math.PI / 2;
+  g.add(ring);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    g.add(accMesh(ACC_GEO.gem, CROWN_GOLD_MAT, Math.cos(a) * 0.24, 0.16, Math.sin(a) * 0.24));
   }
   return g;
 }
@@ -454,7 +552,12 @@ export function createBean(color, isPlayer = false) {
     knight: buildKnight(),
     astro: buildAstro(mats),
     horns: buildHorns(mats),
-    crown: buildCrownMesh()
+    crown: buildCrownMesh(),
+    pirate: buildPirate(mats),
+    samurai: buildSamurai(),
+    wizard: buildWizard(mats),
+    yeti: buildYeti(mats),
+    halo: buildHalo()
   };
   hats.crown.position.y = 0.08;
   for (const hat of Object.values(hats)) {
