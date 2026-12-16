@@ -50,6 +50,7 @@ export const net = {
   peerBySlot: new Map(), // host: slot -> peerId
   peerSkins: new Map(), // host: peerId -> skin id (via hello/state)
   clientStates: new Map(), // host: peerId -> último state recebido
+  scoresSnapshot: null, // main.js publica o placar da sala aqui pro lobby levar junto
   localSkin: () => 'cyan', // main.js injeta a skin atual do jogador
   handlers: {}
 };
@@ -84,7 +85,8 @@ function lobbyInfo() {
     type: 'lobby',
     count: 1 + net.slotByPeer.size,
     max: net.maxPlayers,
-    slots: Object.fromEntries(net.slotByPeer)
+    slots: Object.fromEntries(net.slotByPeer),
+    scores: net.scoresSnapshot || undefined
   };
 }
 
@@ -394,6 +396,7 @@ export function netHumanSlots() {
 }
 
 export function netLeave(silent = false) {
+  if (net.handlers.onLeave) net.handlers.onLeave();
   const peer = net.peer;
   net.role = 'offline';
   net.peer = null;

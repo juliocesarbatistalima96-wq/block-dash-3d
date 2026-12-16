@@ -1238,6 +1238,27 @@ button {
   }
 }
 
+/* Placar da sala: pílula discreta sob o indicador ONDA do HUD, só online. */
+.room-scoreboard {
+  position: fixed;
+  top: calc(86px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 209, 102, 0.4);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(10, 24, 42, 0.88), rgba(4, 9, 18, 0.85));
+  box-shadow: 0 0 18px rgba(255, 209, 102, 0.16);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #ffe9a8;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 28;
+}
+
 /* Barra de emojis rápidos: flutuante acima do botão de pulo (canto inferior
    direito), fora da zona do joystick; z acima dos controles touch. */
 .emote-bar {

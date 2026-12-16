@@ -765,6 +765,7 @@ const ui = {
   btnLeaveWin: document.getElementById('btn-leave-win'),
   btnLeaveDead: document.getElementById('btn-leave-dead'),
   btnLeaveMatch: document.getElementById('btn-leave-match'),
+  roomScoreboard: document.getElementById('room-scoreboard'),
   emoteBar: document.getElementById('emote-bar'),
   btnPauseLeave: document.getElementById('btn-pause-leave'),
   btnSkinsDrawer: document.getElementById('btn-skins-drawer'),
@@ -2276,6 +2277,11 @@ const clientSlotChars = new Map(); // client: slot remoto -> bean do bot local
 let onlineHumanChars = null;
 let onlineWinSent = false;
 
+// Placar de vitórias da sala (slot -> vitórias), persistente entre revanches
+// enquanto a mesma sala existir; zera ao criar/entrar/sair (hook onLeave).
+const roomScores = new Map();
+let lastScoreText = '';
+
 const NET_SNAP_INTERVAL = 1 / 30;
 
 function hostCharForSlot(slot) {
@@ -2664,6 +2670,39 @@ function syncHumanSetMidMatch() {
 // Vitória online: restou exatamente um humano (sala com 2+) — ele vence.
 // O host anuncia para todos; o vencedor local usa o winTimer existente e
 // o cliente vencedor mostra a tela assim que o aviso chega.
+// Publica o placar pro net.js carregar junto no lobby de quem entrar.
+function syncScoresToNet() {
+  net.scoresSnapshot = Object.fromEntries(roomScores);
+}
+
+function applyScoresObject(scores) {
+  if (!scores || typeof scores !== 'object') return;
+  roomScores.clear();
+  for (const [slot, wins] of Object.entries(scores)) {
+    roomScores.set(Number(slot), Number(wins) || 0);
+  }
+  syncScoresToNet();
+}
+
+// Pílula do placar: online (partida ou telas finais), logo abaixo do ONDA.
+function syncScoreboard() {
+  const el = ui.roomScoreboard;
+  if (!el) return;
+  const show = net.role !== 'offline' && state.mode !== 'menu';
+  el.style.display = show ? '' : 'none';
+  if (!show) {
+    lastScoreText = '';
+    return;
+  }
+  const text = humanSlotsAll()
+    .map((slot) => `${spectateTag(slot)} ${roomScores.get(slot) || 0}🏆`)
+    .join(' × ');
+  if (text !== lastScoreText) {
+    lastScoreText = text;
+    el.textContent = text;
+  }
+}
+
 function checkOnlineHumanWin() {
   if (net.role === 'offline' || state.endless) return;
   if (state.mode !== 'playing' && state.mode !== 'dying') return;
@@ -2675,7 +2714,14 @@ function checkOnlineHumanWin() {
   if (net.role === 'host') {
     if (onlineWinSent) return;
     onlineWinSent = true;
-    netBroadcast({ type: 'win', slot: winnerSlot, id: slotOwnerId(winnerSlot) });
+    roomScores.set(winnerSlot, (roomScores.get(winnerSlot) || 0) + 1);
+    syncScoresToNet();
+    netBroadcast({
+      type: 'win',
+      slot: winnerSlot,
+      id: slotOwnerId(winnerSlot),
+      scores: Object.fromEntries(roomScores)
+    });
     if (isSelf) state.winTimer = Math.max(state.winTimer, 1.5);
   } else if (isSelf && player.alive) {
     state.winTimer = Math.max(state.winTimer, 1.5);
@@ -2683,6 +2729,13 @@ function checkOnlineHumanWin() {
 }
 
 function onNetWin(msg) {
+  // Placar autoritativo do host primeiro (mesmo se a tela final já abriu
+  // pelo winTimer local); sem scores no pacote, soma só esta vitória.
+  if (msg.scores) applyScoresObject(msg.scores);
+  else {
+    roomScores.set(msg.slot, (roomScores.get(msg.slot) || 0) + 1);
+    syncScoresToNet();
+  }
   if (state.mode === 'win' || state.mode === 'dead') return;
   state.spectating = false;
   state.spectateSlot = -1;
@@ -2970,7 +3023,7 @@ function startOnlineMatch() {
   hostRng = createSeededRng(seed);
   tileRng = createSeededRng((seed ^ 0x9e3779b9) >>> 0);
   beginOnlineMatch();
-  netBroadcast({ type: 'start', seed, humans: netHumanSlots() });
+  netBroadcast({ type: 'start', seed, humans: netHumanSlots(), scores: Object.fromEntries(roomScores) });
 }
 
 function onNetStart(msg) {
@@ -2981,6 +3034,7 @@ function onNetStart(msg) {
   if (Array.isArray(msg.humans)) {
     for (const slot of msg.humans) clientHumanSlots.add(slot);
   }
+  if (msg.scores) applyScoresObject(msg.scores);
   rebuildClientSlotChars();
   beginOnlineMatch();
 }
@@ -3001,6 +3055,7 @@ function onNetDisconnect() {
 function netTick(dt) {
   syncLeaveMatchBtn();
   syncEmoteBar();
+  syncScoreboard();
   syncNameTags();
   if (net.role === 'offline') return;
   syncNameTags();
@@ -3774,12 +3829,20 @@ netOnHandlers({
   onLobby: (info) => {
     if (net.role === 'client' && info && info.slots) {
       for (const slot of Object.values(info.slots)) clientHumanSlots.add(slot);
+      if (info.scores) applyScoresObject(info.scores);
     }
     refreshLobbyUI(info);
     syncHumanSetMidMatch();
   },
   onWin: onNetWin,
+  onLeave: () => {
+    roomScores.clear();
+    syncScoresToNet();
+  },
   onWelcome: () => {
+    // Sala nova pra este cliente: placar zerado (o lobby seguinte repõe o do host).
+    roomScores.clear();
+    syncScoresToNet();
     rebuildClientSlotChars();
     refreshLobbyUI();
     setOnlineStatus(`NA SALA ${net.code} — AGUARDANDO O HOST INICIAR.`);
@@ -3838,6 +3901,8 @@ if (ui.btnCreateRoom) {
     setOnlineStatus('CRIANDO SALA…');
     try {
       await netCreateRoom();
+      roomScores.clear();
+      syncScoresToNet();
     } catch {
       /* status já foi emitido pelo net.js */
     }
