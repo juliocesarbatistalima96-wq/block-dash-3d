@@ -12,6 +12,219 @@ const GEO = {
   shadow: new THREE.CircleGeometry(0.58, 32)
 };
 
+// Peças do visual modular (todas compartilhadas entre os 16 personagens):
+// cabeça, tronco, quadril, luvas, tênis e sobrancelhas. A hitbox física do
+// personagem NÃO muda — quem manda no tamanho é o PHYS em constants.js.
+const GEO2 = {
+  head: new THREE.SphereGeometry(0.335, 20, 16),
+  torso: new THREE.CapsuleGeometry(0.355, 0.3, 6, 16),
+  hips: new THREE.CylinderGeometry(0.335, 0.3, 0.26, 16),
+  glove: new THREE.SphereGeometry(0.115, 12, 10),
+  shoe: new THREE.BoxGeometry(0.19, 0.11, 0.32),
+  brow: new THREE.BoxGeometry(0.17, 0.04, 0.035)
+};
+
+const MAT_SHARED = {
+  steel: new THREE.MeshStandardMaterial({ color: 0xb9c4d0, metalness: 0.85, roughness: 0.35 }),
+  dark: new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.6, metalness: 0.2 }),
+  crest: new THREE.MeshStandardMaterial({ color: 0xc02638, roughness: 0.5 }),
+  glass: new THREE.MeshStandardMaterial({
+    color: 0xdff4ff, transparent: true, opacity: 0.28, roughness: 0.08, metalness: 0, depthWrite: false
+  }),
+  visor: new THREE.MeshBasicMaterial({ color: 0x2ee6ff, transparent: true, opacity: 0.92 }),
+  brow: new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.7 })
+};
+
+// Geometrias dos acessórios de cabeça/costas. Nenhuma cópia por personagem:
+// os builders só montam Groups de meshes com estas peças e materiais de módulo
+// ou os materiais tingidos da skin (camisa/calça/tênis do bean).
+const ACC_GEO = {
+  dome: new THREE.SphereGeometry(0.36, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+  domeBig: new THREE.SphereGeometry(0.375, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
+  band: new THREE.CylinderGeometry(0.355, 0.365, 0.17, 18, 1, true),
+  brim: new THREE.BoxGeometry(0.3, 0.035, 0.34),
+  tail: new THREE.BoxGeometry(0.09, 0.36, 0.03),
+  plate: new THREE.BoxGeometry(0.2, 0.11, 0.035),
+  lens: new THREE.BoxGeometry(0.46, 0.2, 0.12),
+  frame: new THREE.BoxGeometry(0.54, 0.27, 0.06),
+  antenna: new THREE.CylinderGeometry(0.018, 0.018, 0.3, 6),
+  tip: new THREE.SphereGeometry(0.045, 10, 8),
+  nasal: new THREE.BoxGeometry(0.09, 0.26, 0.04),
+  slit: new THREE.BoxGeometry(0.3, 0.055, 0.03),
+  crest: new THREE.BoxGeometry(0.05, 0.2, 0.52),
+  collar: new THREE.TorusGeometry(0.3, 0.05, 8, 20),
+  glassBall: new THREE.SphereGeometry(0.43, 20, 14),
+  horn: new THREE.ConeGeometry(0.09, 0.44, 10),
+  blade: new THREE.BoxGeometry(0.07, 0.85, 0.03),
+  handle: new THREE.CylinderGeometry(0.035, 0.035, 0.22, 8),
+  guard: new THREE.TorusGeometry(0.07, 0.03, 6, 14),
+  tank: new THREE.CylinderGeometry(0.11, 0.11, 0.42, 12),
+  tankCap: new THREE.ConeGeometry(0.11, 0.12, 12),
+  nozzle: new THREE.CylinderGeometry(0.05, 0.085, 0.12, 10),
+  pack: new THREE.BoxGeometry(0.3, 0.34, 0.1),
+  shieldFace: new THREE.CylinderGeometry(0.34, 0.34, 0.05, 24),
+  shieldRim: new THREE.TorusGeometry(0.34, 0.045, 8, 28),
+  shieldBoss: new THREE.SphereGeometry(0.11, 12, 10),
+  wingBlade: new THREE.BoxGeometry(0.09, 0.55, 0.03),
+  cape: new THREE.BoxGeometry(0.62, 0.85, 0.04),
+  capeCollar: new THREE.BoxGeometry(0.44, 0.12, 0.06),
+  button: new THREE.SphereGeometry(0.06, 10, 8)
+};
+
+function accMesh(geo, mat, x = 0, y = 0, z = 0) {
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  return mesh;
+}
+
+// ───────────────────────────── Acessórios de cabeça ─────────────────────────────
+// Todos montados relativos ao centro da cabeça (origem do hatGroup fica no
+// topo dela; filhos usam y negativo para descer até o centro/rosto).
+
+function buildCap(mats) {
+  const g = new THREE.Group();
+  g.add(accMesh(ACC_GEO.dome, mats.shirt, 0, -0.32, 0));
+  const brim = accMesh(ACC_GEO.brim, mats.shoes, 0, -0.18, 0.38);
+  brim.rotation.x = -0.3; // aba para trás
+  g.add(brim);
+  g.add(accMesh(ACC_GEO.button, mats.shoes, 0, 0.03, 0));
+  return g;
+}
+
+function buildNinja(mats) {
+  const g = new THREE.Group();
+  g.add(accMesh(ACC_GEO.band, mats.shirt, 0, -0.16, 0));
+  g.add(accMesh(ACC_GEO.plate, MAT_SHARED.steel, 0, -0.16, -0.345));
+  for (const side of [-1, 1]) {
+    const tail = accMesh(ACC_GEO.tail, mats.shoes, side * 0.1, -0.37, 0.33);
+    tail.rotation.set(0.18, 0, -side * 0.12);
+    g.add(tail);
+  }
+  return g;
+}
+
+function buildVisor() {
+  const g = new THREE.Group();
+  g.add(accMesh(ACC_GEO.frame, MAT_SHARED.dark, 0, -0.27, -0.26));
+  g.add(accMesh(ACC_GEO.lens, MAT_SHARED.visor, 0, -0.27, -0.315));
+  const antenna = accMesh(ACC_GEO.antenna, MAT_SHARED.steel, 0.26, 0.08, -0.04);
+  antenna.rotation.z = -0.35;
+  g.add(antenna);
+  g.add(accMesh(ACC_GEO.tip, MAT_SHARED.visor, 0.31, 0.22, -0.04));
+  return g;
+}
+
+function buildKnight() {
+  const g = new THREE.Group();
+  g.add(accMesh(ACC_GEO.domeBig, MAT_SHARED.steel, 0, -0.33, 0));
+  const crest = accMesh(ACC_GEO.crest, MAT_SHARED.crest, 0, 0.05, 0.02);
+  crest.rotation.x = 0.08;
+  g.add(crest);
+  g.add(accMesh(ACC_GEO.nasal, MAT_SHARED.steel, 0, -0.36, -0.355));
+  g.add(accMesh(ACC_GEO.slit, MAT_SHARED.dark, 0, -0.27, -0.365));
+  return g;
+}
+
+function buildAstro(mats) {
+  const g = new THREE.Group();
+  g.add(accMesh(ACC_GEO.glassBall, MAT_SHARED.glass, 0, -0.3, 0));
+  const collar = accMesh(ACC_GEO.collar, MAT_SHARED.steel, 0, -0.6, 0);
+  collar.rotation.x = Math.PI / 2;
+  g.add(collar);
+  const antenna = accMesh(ACC_GEO.antenna, mats.shoes, -0.24, 0.06, -0.1);
+  antenna.rotation.z = 0.4;
+  g.add(antenna);
+  g.add(accMesh(ACC_GEO.tip, mats.shoes, -0.29, 0.19, -0.1));
+  return g;
+}
+
+function buildHorns(mats) {
+  const g = new THREE.Group();
+  for (const side of [-1, 1]) {
+    const horn = accMesh(ACC_GEO.horn, mats.shoes, side * 0.26, -0.02, 0);
+    horn.rotation.z = -side * 0.55;
+    horn.rotation.x = -0.15;
+    g.add(horn);
+    const base = accMesh(ACC_GEO.tip, mats.shoes, side * 0.22, -0.1, 0);
+    base.scale.setScalar(1.5);
+    g.add(base);
+  }
+  return g;
+}
+
+// ───────────────────────────── Acessórios de costas ─────────────────────────────
+
+function buildKatana() {
+  const g = new THREE.Group();
+  g.position.set(0.1, 0.8, 0.38);
+  g.rotation.z = 0.5;
+  g.add(accMesh(ACC_GEO.blade, MAT_SHARED.steel, 0, 0.18, 0));
+  const guard = accMesh(ACC_GEO.guard, MAT_SHARED.dark, 0, -0.28, 0);
+  guard.rotation.x = Math.PI / 2;
+  g.add(guard);
+  g.add(accMesh(ACC_GEO.handle, MAT_SHARED.crest, 0, -0.4, 0));
+  return g;
+}
+
+function buildJetpack() {
+  const g = new THREE.Group();
+  g.position.set(0, 0.8, 0.4);
+  g.add(accMesh(ACC_GEO.pack, MAT_SHARED.dark, 0, 0, 0));
+  for (const side of [-1, 1]) {
+    g.add(accMesh(ACC_GEO.tank, MAT_SHARED.steel, side * 0.19, 0.02, 0.02));
+    g.add(accMesh(ACC_GEO.tankCap, MAT_SHARED.steel, side * 0.19, 0.29, 0.02));
+    g.add(accMesh(ACC_GEO.nozzle, MAT_SHARED.dark, side * 0.19, -0.27, 0.02));
+    g.add(accMesh(ACC_GEO.tip, MAT_SHARED.visor, side * 0.08, 0.1, 0.06));
+  }
+  return g;
+}
+
+function buildShield(mats) {
+  const g = new THREE.Group();
+  g.position.set(-0.3, 0.8, 0.36);
+  g.rotation.y = 0.35;
+  const face = accMesh(ACC_GEO.shieldFace, mats.shirt, 0, 0, 0);
+  face.rotation.x = Math.PI / 2;
+  g.add(face);
+  g.add(accMesh(ACC_GEO.shieldRim, MAT_SHARED.steel, 0, 0, 0.03));
+  g.add(accMesh(ACC_GEO.shieldBoss, MAT_SHARED.steel, 0, 0, 0.06));
+  return g;
+}
+
+function buildWings(mats) {
+  const g = new THREE.Group();
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Group();
+    wing.position.set(side * 0.16, 0.98, 0.32);
+    for (let i = 0; i < 3; i++) {
+      const blade = accMesh(
+        ACC_GEO.wingBlade,
+        mats.shoes,
+        side * (0.16 + i * 0.11),
+        0.2 - i * 0.07,
+        -i * 0.015
+      );
+      blade.rotation.z = side * (0.55 + i * 0.38);
+      wing.add(blade);
+    }
+    const shoulder = accMesh(ACC_GEO.tip, MAT_SHARED.dark, 0, 0, 0);
+    shoulder.scale.setScalar(1.3);
+    wing.add(shoulder);
+    g.add(wing);
+  }
+  return g;
+}
+
+function buildCape(mats) {
+  const g = new THREE.Group();
+  g.position.set(0, 0.7, 0.36);
+  const cloth = accMesh(ACC_GEO.cape, mats.pants, 0, -0.1, 0);
+  cloth.rotation.x = 0.1;
+  g.add(cloth);
+  g.add(accMesh(ACC_GEO.capeCollar, mats.shoes, 0, 0.32, -0.02));
+  return g;
+}
+
 // Blob shadow: gradiente radial desenhado em canvas, sem asset externo.
 function createBlobTexture() {
   const size = 128;
@@ -109,73 +322,111 @@ function lerp(a, b, t) {
 export function createBean(color, isPlayer = false) {
   const group = new THREE.Group();
 
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color,
-    roughness: 0.35,
-    metalness: 0.05,
-    emissive: new THREE.Color(color).multiplyScalar(isPlayer ? 0.26 : 0.2),
-    emissiveIntensity: 1
-  });
+  // Materiais tingidos por skin (um conjunto por bean, como antes): pele,
+  // camisa, calça e tênis/luvas. A faixa neon do dash vive à parte.
+  const stdMat = (color, emissiveScale, roughness = 0.5) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      roughness,
+      metalness: 0.05,
+      emissive: new THREE.Color(color).multiplyScalar(emissiveScale),
+      emissiveIntensity: 1
+    });
+  const skinMat = stdMat(color, isPlayer ? 0.22 : 0.16, 0.55);
+  const shirtMat = stdMat(color, isPlayer ? 0.18 : 0.12, 0.45);
+  const pantsMat = stdMat(color, 0.1, 0.6);
+  const shoesMat = stdMat(color, 0.25, 0.4);
+  const gloveMat = stdMat(color, 0.2, 0.45);
+  const mats = { skin: skinMat, shirt: shirtMat, pants: pantsMat, shoes: shoesMat, glove: gloveMat };
 
-  const body = new THREE.Mesh(GEO.body, bodyMat);
-  body.position.y = 0.7;
+  // Parte de cima junta (tronco inclinando leva cabeça, olhos, chapéu e
+  // acessório de costas junto — o updateBean anima este grupo, não o torso).
+  const upper = new THREE.Group();
+  group.add(upper);
+
+  // Tronco com camisa/armadura + quadril com calça: a divisão visual em três
+  // peças (cabeça/tronco/quadril) sem tocar na hitbox física.
+  const body = new THREE.Mesh(GEO2.torso, shirtMat);
+  body.position.y = 0.66;
   // Só o player projeta sombra no shadow map: 15 bots a mais custavam um pass
   // inteiro de render por luz sem ganho visível (o blob shadow já marca o chão).
   body.castShadow = isPlayer;
-  group.add(body);
+  upper.add(body);
+
+  const hips = new THREE.Mesh(GEO2.hips, pantsMat);
+  hips.position.y = 0.3;
+  upper.add(hips);
+
+  const head = new THREE.Mesh(GEO2.head, skinMat);
+  head.position.y = 1.04;
+  head.scale.set(1, 0.94, 0.96);
+  upper.add(head);
 
   // Faixa/peitoral neon para dar leitura de frente e costas. As duas cores
   // vivem no bean para o cooldown do dash apagar/acescer a faixa e para a troca
-  // de skin recalcular as duas de uma vez.
+  // de skin recalcular as duas de uma vez (cor do rastro da skin).
   const beltReadyColor = new THREE.Color(color).multiplyScalar(1.6);
   const beltCooldownColor = beltReadyColor.clone().multiplyScalar(0.28);
   const beltMat = new THREE.MeshBasicMaterial({ color: beltReadyColor.clone() });
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.028, 6, 20), beltMat);
-  belt.position.set(0, 0.52, 0);
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.355, 0.03, 6, 20), beltMat);
+  belt.position.set(0, 0.48, 0);
   belt.rotation.x = Math.PI / 2;
-  group.add(belt);
+  upper.add(belt);
 
-  // Olhos na frente (-Z).
+  // Olhos grandes com brilho + sobrancelhas estilizadas, na frente (-Z).
   const eyes = new THREE.Group();
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(GEO.eye, EYE_MAT);
-    eye.position.set(side * 0.118, 0.84, -0.292);
-    eye.scale.set(1, 1.18, 0.72);
+    eye.position.set(side * 0.125, 1.08, -0.295);
+    eye.scale.set(1.3, 1.45, 0.72);
     eyes.add(eye);
 
     const glint = new THREE.Mesh(GEO.glint, GLINT_MAT);
-    glint.position.set(side * 0.118 + 0.022, 0.866, -0.352);
+    glint.position.set(side * 0.125 + 0.03, 1.115, -0.35);
     eyes.add(glint);
 
     const glint2 = new THREE.Mesh(GEO.glint, GLINT_MAT_2);
-    glint2.position.set(side * 0.118 - 0.024, 0.812, -0.352);
+    glint2.position.set(side * 0.125 - 0.032, 1.05, -0.35);
     glint2.scale.setScalar(0.6);
     eyes.add(glint2);
-  }
-  group.add(eyes);
 
-  // Braços com pivô no ombro.
+    const brow = new THREE.Mesh(GEO2.brow, MAT_SHARED.brow);
+    brow.position.set(side * 0.13, 1.235, -0.3);
+    brow.rotation.z = -side * 0.28;
+    brow.rotation.x = -0.2;
+    eyes.add(brow);
+  }
+  upper.add(eyes);
+
+  // Braços com pivô no ombro: manga da camisa + luva na ponta.
   const armL = new THREE.Group();
   const armR = new THREE.Group();
   for (const [arm, side] of [[armL, -1], [armR, 1]]) {
-    arm.position.set(side * 0.365, 0.93, 0);
+    arm.position.set(side * 0.375, 0.93, 0);
     arm.rotation.z = side * 0.16;
-    const mesh = new THREE.Mesh(GEO.arm, bodyMat);
-    mesh.position.y = -0.18;
+    const mesh = new THREE.Mesh(GEO.arm, shirtMat);
+    mesh.position.y = -0.16;
     mesh.castShadow = isPlayer;
     arm.add(mesh);
+    const glove = new THREE.Mesh(GEO2.glove, gloveMat);
+    glove.position.y = -0.38;
+    glove.scale.set(1, 0.9, 1.15);
+    arm.add(glove);
     group.add(arm);
   }
 
-  // Pernas com pivô no quadril.
+  // Pernas com pivô no quadril: calça + tênis na ponta.
   const legL = new THREE.Group();
   const legR = new THREE.Group();
   for (const [leg, side] of [[legL, -1], [legR, 1]]) {
     leg.position.set(side * 0.165, 0.3, 0);
-    const mesh = new THREE.Mesh(GEO.leg, bodyMat);
-    mesh.position.y = -0.15;
+    const mesh = new THREE.Mesh(GEO.leg, pantsMat);
+    mesh.position.y = -0.13;
     mesh.castShadow = isPlayer;
     leg.add(mesh);
+    const shoe = new THREE.Mesh(GEO2.shoe, shoesMat);
+    shoe.position.set(0, -0.25, -0.05);
+    leg.add(shoe);
     group.add(leg);
   }
 
@@ -187,18 +438,42 @@ export function createBean(color, isPlayer = false) {
     star.position.set(Math.cos(a) * 0.23, 0, Math.sin(a) * 0.23);
     stars.add(star);
   }
-  stars.position.y = 1.3;
+  stars.position.y = 1.52;
   stars.visible = false;
   group.add(stars);
 
-  // Chapéu (coroa do REI NEON): grupo próprio no topo da cabeça; fica oculto
-  // até applyBeanSkin ligar uma skin com hat === 'crown'.
+  // Chapéus e acessórios de costas: todos montados uma vez por bean e
+  // alternados via .visible no applyBeanSkin. hatGroup fica no topo da
+  // cabeça (y 1.34 na parte de cima); costas penduram no grupo upper.
   const hatGroup = new THREE.Group();
-  hatGroup.position.y = 1.12;
-  const crownMesh = buildCrownMesh();
-  crownMesh.visible = false;
-  hatGroup.add(crownMesh);
-  group.add(hatGroup);
+  hatGroup.position.y = 1.34;
+  const hats = {
+    cap: buildCap(mats),
+    ninja: buildNinja(mats),
+    visor: buildVisor(),
+    knight: buildKnight(),
+    astro: buildAstro(mats),
+    horns: buildHorns(mats),
+    crown: buildCrownMesh()
+  };
+  hats.crown.position.y = 0.08;
+  for (const hat of Object.values(hats)) {
+    hat.visible = false;
+    hatGroup.add(hat);
+  }
+  upper.add(hatGroup);
+
+  const backs = {
+    katana: buildKatana(),
+    jetpack: buildJetpack(),
+    shield: buildShield(mats),
+    wings: buildWings(mats),
+    cape: buildCape(mats)
+  };
+  for (const back of Object.values(backs)) {
+    back.visible = false;
+    upper.add(back);
+  }
 
   // Sombra blob separada do grupo (fica no chão).
   const shadowMat = new THREE.MeshBasicMaterial({
@@ -215,8 +490,15 @@ export function createBean(color, isPlayer = false) {
 
   const bean = {
     group,
+    upper,
     body,
-    bodyMat,
+    head,
+    skinMat,
+    shirtMat,
+    pantsMat,
+    shoesMat,
+    gloveMat,
+    bodyMat: shirtMat,
     beltMat,
     beltReadyColor,
     beltCooldownColor,
@@ -228,11 +510,14 @@ export function createBean(color, isPlayer = false) {
     eyes,
     stars,
     hatGroup,
-    crownMesh,
+    hats,
+    backs,
+    crownMesh: hats.crown,
     shadow,
     shadowMat,
     phase: Math.random() * Math.PI * 2,
-    isPlayer
+    isPlayer,
+    skinId: null
   };
 
   updateBean(bean, 0, { speed: 0, grounded: true, vy: 0, dashing: false, alive: true, t: 0 });
@@ -251,23 +536,23 @@ export function updateBean(bean, dt, opts) {
   bean.stars.visible = alive && stunned;
   if (bean.stars.visible) {
     bean.stars.rotation.y += dt * 10;
-    bean.stars.position.y = 1.3 + Math.sin(t * 14) * 0.04;
+    bean.stars.position.y = 1.52 + Math.sin(t * 14) * 0.04;
   }
 
   // Coroa: giro suave e flutuação leve enquanto a skin com hat estiver ativa.
   if (bean.crownMesh.visible) {
     bean.hatGroup.rotation.y += dt * 0.9;
-    bean.hatGroup.position.y = 1.13 + Math.sin(t * 3.5) * 0.025;
+    bean.hatGroup.position.y = 1.34 + Math.sin(t * 3.5) * 0.025;
   }
 
   if (!alive) {
     const k = 1 - Math.exp(-6 * dt);
-    bean.body.rotation.x = lerp(bean.body.rotation.x, 1.15, k);
+    bean.upper.rotation.x = lerp(bean.upper.rotation.x, 1.15, k);
     bean.armL.rotation.x = lerp(bean.armL.rotation.x, -2.5, k);
     bean.armR.rotation.x = lerp(bean.armR.rotation.x, -2.5, k);
     bean.legL.rotation.x = lerp(bean.legL.rotation.x, 0.55, k);
     bean.legR.rotation.x = lerp(bean.legR.rotation.x, -0.55, k);
-    bean.body.position.y = lerp(bean.body.position.y, 0.7, k);
+    bean.upper.position.y = lerp(bean.upper.position.y, 0, k);
     bean.eyes.rotation.x = lerp(bean.eyes.rotation.x, 0.4, k);
     return;
   }
@@ -277,7 +562,7 @@ export function updateBean(bean, dt, opts) {
   const k = 1 - Math.exp(-14 * dt);
 
   let bodyTilt = 0;
-  let bodyY = 0.7 + Math.sin(t * 2.1 + bean.phase * 0.5) * 0.012;
+  let bodyY = Math.sin(t * 2.1 + bean.phase * 0.5) * 0.012;
 
   if (stunned) {
     // Atordoado: corpo inclinado, braços para cima e cambaleio.
@@ -294,7 +579,7 @@ export function updateBean(bean, dt, opts) {
     bean.legL.rotation.x = lerp(bean.legL.rotation.x, 0.75, k);
     bean.legR.rotation.x = lerp(bean.legR.rotation.x, 0.55, k);
     bean.eyes.rotation.x = lerp(bean.eyes.rotation.x, -0.2, k);
-    bodyY = 0.62;
+    bodyY = -0.08;
   } else if (!grounded) {
     const rise = Math.max(-1, Math.min(1, vy / 11));
     bodyTilt = -0.12;
@@ -314,22 +599,40 @@ export function updateBean(bean, dt, opts) {
     bodyY += Math.abs(s) * 0.035 * run;
   }
 
-  bean.body.rotation.x = lerp(bean.body.rotation.x, bodyTilt, k);
-  bean.body.position.y = lerp(bean.body.position.y, bodyY, 1 - Math.exp(-18 * dt));
-  bean.eyes.rotation.x = bean.body.rotation.x * 0.7;
+  bean.upper.rotation.x = lerp(bean.upper.rotation.x, bodyTilt, k);
+  bean.upper.position.y = lerp(bean.upper.position.y, bodyY, 1 - Math.exp(-18 * dt));
+  bean.eyes.rotation.x = bean.upper.rotation.x * 0.7;
 }
 
-// Troca de skin em runtime. O emissivo é recalculado a partir da cor nova
-// (0.26), senão a skin clara herdaria o brilho da anterior. A faixa assume na
-// hora o estado atual (acesa/apagada) em vez de esperar o próximo updateBean.
+// Troca de skin em runtime: tinge pele/camisa/calça/tênis (e luvas, na cor
+// do tênis) e alterna os acessórios de cabeça e costas. A faixa neon do dash
+// segue a cor do rastro da skin e assume na hora o estado acesa/apagada.
 export function applyBeanSkin(bean, skin) {
   if (!bean || !skin) return;
-  bean.bodyMat.color.setHex(skin.body);
-  bean.bodyMat.emissive.setHex(skin.body).multiplyScalar(0.26);
-  bean.beltReadyColor.setHex(skin.belt).multiplyScalar(1.6);
-  bean.beltCooldownColor.setHex(skin.belt).multiplyScalar(0.28);
+  bean.skinId = skin.id || null;
+
+  bean.skinMat.color.setHex(skin.body);
+  bean.skinMat.emissive.setHex(skin.body).multiplyScalar(bean.isPlayer ? 0.22 : 0.16);
+  bean.shirtMat.color.setHex(skin.shirt);
+  bean.shirtMat.emissive.setHex(skin.shirt).multiplyScalar(bean.isPlayer ? 0.18 : 0.12);
+  bean.pantsMat.color.setHex(skin.pants);
+  bean.pantsMat.emissive.setHex(skin.pants).multiplyScalar(0.1);
+  bean.shoesMat.color.setHex(skin.shoes);
+  bean.shoesMat.emissive.setHex(skin.shoes).multiplyScalar(0.25);
+  bean.gloveMat.color.setHex(skin.shoes);
+  bean.gloveMat.emissive.setHex(skin.shoes).multiplyScalar(0.2);
+
+  const beltColor = skin.trail ?? skin.shoes;
+  bean.beltReadyColor.setHex(beltColor).multiplyScalar(1.6);
+  bean.beltCooldownColor.setHex(beltColor).multiplyScalar(0.45);
   bean.beltMat.color.copy(bean.beltReady ? bean.beltReadyColor : bean.beltCooldownColor);
-  bean.crownMesh.visible = skin.hat === 'crown';
+
+  for (const [key, hat] of Object.entries(bean.hats)) {
+    hat.visible = skin.hat === key;
+  }
+  for (const [key, back] of Object.entries(bean.backs)) {
+    back.visible = skin.back === key;
+  }
 }
 
 export function syncShadow(bean, height) {

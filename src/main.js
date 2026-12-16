@@ -8,7 +8,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
-import { ARENA, PHYS, WAVE, BOT_COLORS, STORAGE, PLAYER_SKINS, wavePace } from './constants.js';
+import { ARENA, PHYS, WAVE, BOT_COLORS, STORAGE, PLAYER_SKINS, BOT_SKINS, wavePace } from './constants.js';
 import { audio } from './audio.js';
 import { createBean, updateBean, syncShadow, applyBeanSkin, createNameTag } from './character.js';
 import { buildArena } from './arena.js';
@@ -618,7 +618,13 @@ function placeCharacter(ch, x, z) {
 const player = createCharacter(true, 0x74dcff, 0);
 const bots = [];
 for (let i = 0; i < BOT_COUNT; i++) {
-  bots.push(createCharacter(false, BOT_COLORS[i % BOT_COLORS.length], i + 1));
+  // Bots do solo com trajes completos variados (rodízio do catálogo de bots).
+  const botSkin = BOT_SKINS[i % BOT_SKINS.length];
+  const bot = createCharacter(false, botSkin.body, i + 1);
+  applyBeanSkin(bot.bean, botSkin);
+  bot.trailColor = botSkin.trail;
+  bot.netSkinId = botSkin.id;
+  bots.push(bot);
 }
 const characters = [player, ...bots];
 
@@ -821,9 +827,11 @@ function isSkinUnlocked(skin) {
 }
 
 // Cor do rastro do dash segue a skin; o corpo e a faixa vêm do applyBeanSkin.
+// No menu a vitrine gira a partir da frente: trocar de skin reinicia o giro.
 function applySkinToPlayer(skin) {
   applyBeanSkin(player.bean, skin);
   player.trailColor = skin.trail;
+  player.bean.group.rotation.y = 0;
 }
 
 function selectSkin(id, { silent = false } = {}) {
@@ -872,7 +880,11 @@ function refreshSkinPicker() {
 function setSkinHint(skin) {
   if (!ui.skinHint) return;
   const unlocked = isSkinUnlocked(skin);
-  ui.skinHint.textContent = unlocked ? skin.name : `DESBLOQUEIA NA ONDA ${skin.unlockWave}`;
+  ui.skinHint.textContent = unlocked
+    ? skin.tier
+      ? `${skin.name} · ${skin.tier}`
+      : skin.name
+    : `DESBLOQUEIA NA ONDA ${skin.unlockWave}`;
   ui.skinHint.classList.toggle('locked', !unlocked);
 }
 
@@ -887,7 +899,7 @@ function mountSkinPicker() {
     dot.className = 'skin-dot';
     dot.dataset.skin = skin.id;
     dot.dataset.unlock = `ONDA ${skin.unlockWave}`;
-    dot.style.setProperty('--skin-color', `#${skin.body.toString(16).padStart(6, '0')}`);
+    dot.style.setProperty('--skin-color', `#${skin.shirt.toString(16).padStart(6, '0')}`);
 
     // Cadeado sutil nas bloqueadas; o CSS esconde quando a bolinha perde .locked.
     const lock = document.createElement('span');
@@ -2616,12 +2628,23 @@ function applyRemoteElim(msg) {
   updateHud();
 }
 
+// Skin do remoto: aplica o traje completo quando o id muda (snapshot/state
+// trazem a skin a cada pacote; sem mudança, custo zero por pacote).
+function applyRemoteSkin(ch, skinId) {
+  if (!ch || !skinId || ch.netSkinId === skinId) return;
+  ch.netSkinId = skinId;
+  const skin = skinById(skinId);
+  applyBeanSkin(ch.bean, skin);
+  ch.trailColor = skin.trail;
+}
+
 function onNetClientState(peerId, msg) {
   const slot = net.slotByPeer.get(peerId);
   if (slot == null) return;
   const ch = bots[slot - 1];
   if (!ch) return;
   setRemoteTarget(ch, msg);
+  applyRemoteSkin(ch, msg.skin);
   checkOnlineHumanWin();
 }
 
@@ -2635,7 +2658,9 @@ function onNetSnap(msg) {
     if (e.id && e.id !== 'host' && !String(e.id).startsWith('bot:')) clientHumanSlots.add(e.slot);
     else if (e.id && String(e.id).startsWith('bot:')) clientHumanSlots.delete(e.slot);
     if (e.slot === net.selfSlot) continue;
-    setRemoteTarget(clientSlotChars.get(e.slot), e);
+    const ch = clientSlotChars.get(e.slot);
+    setRemoteTarget(ch, e);
+    applyRemoteSkin(ch, e.skin);
   }
   checkOnlineHumanWin();
 }
@@ -3714,6 +3739,10 @@ function updateCamera(dt) {
     player.vel.set(0, 0, 0);
     player.runSpeed = 0;
     player.grounded = true;
+    // Vitrine 360°: o bean gira devagar no menu para mostrar frente e os
+    // acessórios das costas (katana, jetpack, escudo, asas, capa) ao trocar
+    // de skin nas bolinhas. Em partida quem manda é o facing do movimento.
+    player.bean.group.rotation.y += dt * 0.75;
 
     const a = visualTime * 0.16;
     camDesired.set(Math.cos(a) * 13.2, 4.9 + Math.sin(visualTime * 0.36) * 0.45, Math.sin(a) * 13.2 - 2.2);

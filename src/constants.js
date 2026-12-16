@@ -118,16 +118,30 @@ export const STORAGE = {
   botBrain: 'blockdash_bot_brain_v1'
 };
 
-// Skins do jogador. Desbloqueio é permanente: unlockWave é comparado com o
-// recorde de ondas (bestWave) salvo em localStorage. body = cor do corpo,
-// belt = faixa neon e rastro do dash = trail. hat = acessório procedural
-// (null = nenhum; 'crown' = coroa do REI NEON, construída em character.js).
+// Skins completas estilo Stumble Guys, todas liberadas desde a onda 1
+// (unlockWave: 1 = equipável já de cara; tier é a raridade exibida na
+// vitrine). Campos visuais: body = pele/cabeça, shirt = camisa/armadura,
+// pants = calça, shoes = tênis (e luvas), trail = rastro do dash,
+// hat/back = acessórios 3D de cabeça/costas definidos em character.js.
 export const PLAYER_SKINS = [
-  { id: 'cyan', name: 'CIANO PADRÃO', unlockWave: 1, body: 0x74dcff, belt: 0x2ee6ff, trail: 0x8ceeff, hat: null },
-  { id: 'crimson', name: 'RUBI NEON', unlockWave: 3, body: 0xff3d6e, belt: 0xff9ec7, trail: 0xff5e8a, hat: null },
-  { id: 'emerald', name: 'ESMERALDA', unlockWave: 5, body: 0x2ee89e, belt: 0xa7ffeb, trail: 0x4bffb0, hat: null },
-  { id: 'gold', name: 'OURO PURO', unlockWave: 8, body: 0xffc23a, belt: 0xfff3c4, trail: 0xffd166, hat: null },
-  { id: 'violet', name: 'PLASMA ROXO', unlockWave: 12, body: 0xb45eff, belt: 0xf0c4ff, trail: 0xc06bff, hat: null },
-  { id: 'obsidian', name: 'OBSIDIANA', unlockWave: 16, body: 0x1a2234, belt: 0xff2d6f, trail: 0xff2d6f, hat: null },
-  { id: 'king', name: 'REI NEON', unlockWave: 20, body: 0xffd166, belt: 0x2ee6ff, trail: 0xffe066, hat: 'crown' }
+  { id: 'cyan', name: 'STREET BLUE', tier: 'COMUM', unlockWave: 1, body: 0xffd2b3, shirt: 0x2ee6ff, pants: 0xeaf6ff, shoes: 0x0891b8, trail: 0x8ceeff, hat: 'cap', back: null },
+  { id: 'ninja', name: 'NINJA SOMBRIO', tier: 'RARO', unlockWave: 1, body: 0x1b202c, shirt: 0x141822, pants: 0x0f121a, shoes: 0xff2d6f, trail: 0xff5e8a, hat: 'ninja', back: 'katana' },
+  { id: 'cyber', name: 'CYBER BOT', tier: 'RARO', unlockWave: 1, body: 0xb8d4e3, shirt: 0x0e3b52, pants: 0x243447, shoes: 0x2ee6ff, trail: 0x4bd6ff, hat: 'visor', back: 'jetpack' },
+  { id: 'knight', name: 'CAVALEIRO', tier: 'ÉPICO', unlockWave: 1, body: 0xcfd8e3, shirt: 0xffc23a, pants: 0x4a5568, shoes: 0xd97706, trail: 0xffd166, hat: 'knight', back: 'shield' },
+  { id: 'astro', name: 'ASTRONAUTA', tier: 'ÉPICO', unlockWave: 1, body: 0xf1f5f9, shirt: 0x9d4edd, pants: 0xe2e8f0, shoes: 0x7c3aed, trail: 0xc06bff, hat: 'astro', back: 'jetpack' },
+  { id: 'dragon', name: 'DRAGÃO NEON', tier: 'LENDÁRIO', unlockWave: 1, body: 0x1a1625, shirt: 0xff2638, pants: 0x110e1b, shoes: 0xff6b35, trail: 0xff2d6f, hat: 'horns', back: 'wings' },
+  { id: 'king', name: 'REI SUPREMO', tier: 'MÍTICO', unlockWave: 1, body: 0xffd6b8, shirt: 0xffd166, pants: 0x7f1d1d, shoes: 0xf59e0b, trail: 0xffe066, hat: 'crown', back: 'cape' }
+];
+
+// Paleta dos bots offline: mesmas peças completas, distribuídas em rodízio
+// na criação dos 15 bots para a arena parecer uma partida cheia de gente.
+export const BOT_SKINS = [
+  { id: 'bot-crimson', name: 'BOT CRIMSON', tier: 'COMUM', unlockWave: 1, body: 0xffb3ba, shirt: 0xe63946, pants: 0x1d3557, shoes: 0xffd60a, trail: 0xff5e8a, hat: 'cap', back: null },
+  { id: 'bot-mint', name: 'BOT MINT', tier: 'COMUM', unlockWave: 1, body: 0xc8f7dc, shirt: 0x2ec4b6, pants: 0x123332, shoes: 0xeaffea, trail: 0x4bffb0, hat: 'visor', back: 'jetpack' },
+  { id: 'bot-grape', name: 'BOT GRAPE', tier: 'RARO', unlockWave: 1, body: 0xe0aaff, shirt: 0x7b2cbf, pants: 0x240046, shoes: 0xff70a6, trail: 0xc06bff, hat: 'horns', back: 'wings' },
+  { id: 'bot-forest', name: 'BOT FOREST', tier: 'RARO', unlockWave: 1, body: 0xb7e4c7, shirt: 0x2d6a4f, pants: 0x081c15, shoes: 0xd8f3dc, trail: 0x52b788, hat: 'ninja', back: 'katana' },
+  { id: 'bot-steel', name: 'BOT STEEL', tier: 'ÉPICO', unlockWave: 1, body: 0xdfe6ee, shirt: 0x8d99ae, pants: 0x2b2d42, shoes: 0xef233c, trail: 0x9bb7d4, hat: 'knight', back: 'shield' },
+  { id: 'bot-bubble', name: 'BOT BUBBLE', tier: 'ÉPICO', unlockWave: 1, body: 0xffd6e0, shirt: 0xff70a6, pants: 0xffffff, shoes: 0x9d4edd, trail: 0xffb3d9, hat: 'astro', back: 'jetpack' },
+  { id: 'bot-sunset', name: 'BOT SUNSET', tier: 'LENDÁRIO', unlockWave: 1, body: 0xffc078, shirt: 0xff8500, pants: 0x3a0ca3, shoes: 0xf72585, trail: 0xff9e5e, hat: 'cap', back: 'wings' },
+  { id: 'bot-royal', name: 'BOT ROYAL', tier: 'MÍTICO', unlockWave: 1, body: 0xffe5b4, shirt: 0x3a86ff, pants: 0x8338ec, shoes: 0xffbe0b, trail: 0xffd166, hat: 'crown', back: 'cape' }
 ];
