@@ -642,6 +642,21 @@ export function updateBean(bean, dt, opts) {
     bean.stars.position.y = 1.52 + Math.sin(t * 14) * 0.04;
   }
 
+  // Emoji rápido: entrada com pop, flutuação leve e fade-out nos últimos
+  // 0,5 s dos 2,2 s de vida — sempre acima da tag de nome (y 2,45 > 1,95).
+  if (bean.emoteSprite && bean.emoteSprite.visible) {
+    const age = t - (bean.emoteStart || 0);
+    if (age >= 2.2 || age < 0) {
+      bean.emoteSprite.visible = false;
+    } else {
+      const pop =
+        age < 0.18 ? 0.55 + (age / 0.18) * 0.55 : 1.1 - Math.min(0.1, (age - 0.18) * 0.55);
+      bean.emoteSprite.scale.set(1.15 * pop, 0.575 * pop, 1);
+      bean.emoteSprite.position.y = 2.45 + Math.sin(age * 6) * 0.03;
+      bean.emoteSprite.material.opacity = age > 1.7 ? Math.max(0, (2.2 - age) / 0.5) : 1;
+    }
+  }
+
   // Coroa: giro suave e flutuação leve enquanto a skin com hat estiver ativa.
   if (bean.crownMesh.visible) {
     bean.hatGroup.rotation.y += dt * 0.9;
@@ -736,6 +751,58 @@ export function applyBeanSkin(bean, skin) {
   for (const [key, back] of Object.entries(bean.backs)) {
     back.visible = skin.back === key;
   }
+}
+
+export function showBeanEmote(bean, emoji, now = 0) {
+  if (!bean || !emoji) return;
+  if (!bean.emoteSprite) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 160;
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.15, 0.575, 1);
+    sprite.renderOrder = 25;
+    sprite.visible = false;
+    bean.group.add(sprite);
+    bean.emoteSprite = sprite;
+    bean.emoteCanvas = canvas;
+    bean.emoteTex = tex;
+  }
+  const ctx = bean.emoteCanvas.getContext('2d');
+  const Wc = 320;
+  const Hc = 160;
+  const r = 44;
+  ctx.clearRect(0, 0, Wc, Hc);
+  ctx.beginPath();
+  ctx.moveTo(10 + r, 10);
+  ctx.lineTo(Wc - 10 - r, 10);
+  ctx.arcTo(Wc - 10, 10, Wc - 10, 10 + r, r);
+  ctx.lineTo(Wc - 10, Hc - 10 - r);
+  ctx.arcTo(Wc - 10, Hc - 10, Wc - 10 - r, Hc - 10, r);
+  ctx.lineTo(10 + r, Hc - 10);
+  ctx.arcTo(10, Hc - 10, 10, Hc - 10 - r, r);
+  ctx.lineTo(10, 10 + r);
+  ctx.arcTo(10, 10, 10 + r, 10, r);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(6, 14, 24, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = '#2ee6ff';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  ctx.font = '92px serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(emoji, Wc / 2, Hc / 2 + 4);
+  bean.emoteTex.needsUpdate = true;
+  // Emoji rápido flutuando: pílula escura neon re-desenhada por uso (uma
+  // textura só por bean, sem vazar); a animação de entrada/fade roda no
+  // updateBean a partir de bean.emoteStart (relógio visual t de lá).
+  bean.emoteSprite.visible = true;
+  bean.emoteSprite.material.opacity = 1;
+  bean.emoteStart = now;
 }
 
 export function syncShadow(bean, height) {

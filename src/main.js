@@ -10,7 +10,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import { ARENA, PHYS, WAVE, BOT_COLORS, STORAGE, PLAYER_SKINS, BOT_SKINS, wavePace } from './constants.js';
 import { audio } from './audio.js';
-import { createBean, updateBean, syncShadow, applyBeanSkin, createNameTag } from './character.js';
+import { createBean, updateBean, syncShadow, applyBeanSkin, createNameTag, showBeanEmote } from './character.js';
 import { buildArena } from './arena.js';
 import { pickPattern, buildPattern, createSeededRng } from './waves.js';
 import { createParticles } from './particles.js';
@@ -702,6 +702,7 @@ const ui = {
   btnLeaveWin: document.getElementById('btn-leave-win'),
   btnLeaveDead: document.getElementById('btn-leave-dead'),
   btnLeaveMatch: document.getElementById('btn-leave-match'),
+  emoteBar: document.getElementById('emote-bar'),
   btnPauseLeave: document.getElementById('btn-pause-leave'),
   btnSkinsDrawer: document.getElementById('btn-skins-drawer'),
   skinDrawer: document.getElementById('skin-drawer'),
@@ -1619,6 +1620,35 @@ function simulateCharacter(ch, h, intent) {
 
 // Colisão jogador x bots e bot x bot. Separa os corpos e converte o dash em
 // empurrão: quem está em dash tem "peso" e arremessa o outro para o lado.
+// Head Bounce: quem cai de cabeça em outro personagem quica como trampolim
+// (impulsão maior que o pulo e dash aéreo devolvido); quem está embaixo
+// recebe um leve empurrão para baixo.
+function tryHeadBounce(topCh, botCh) {
+  if (!topCh || !botCh || !topCh.alive || !botCh.alive) return false;
+  if (topCh.vel.y >= -1) return false;
+  if (topCh.pos.y <= botCh.pos.y + 0.75 || topCh.pos.y >= botCh.pos.y + 1.25) return false;
+  topCh.vel.y = PHYS.player.jump * 1.15;
+  topCh.grounded = false;
+  topCh.dashUsed = false;
+  botCh.vel.y -= 3;
+  if (topCh.isPlayer) {
+    audio.bounce();
+    fx.burst(
+      _tmpVec.set(
+        (topCh.pos.x + botCh.pos.x) / 2,
+        topCh.pos.y + 0.05,
+        (topCh.pos.z + botCh.pos.z) / 2
+      ),
+      0x2ee6ff,
+      10,
+      { speed: 3, up: 2, life: 0.4, size: 0.1, glow: true }
+    );
+  } else if (player.alive && topCh.pos.distanceTo(player.pos) < 14) {
+    audio.bounce(0.3);
+  }
+  return true;
+}
+
 function resolveCharacterCollisions() {
   const C = PHYS.collide;
 
@@ -1640,6 +1670,16 @@ function resolveCharacterCollisions() {
       const dx = b.pos.x - a.pos.x;
       const dz = b.pos.z - a.pos.z;
       const d2 = dx * dx + dz * dz;
+
+      // Head Bounce tem alcance horizontal próprio (raios + 0,12): testado
+      // antes da separação normal, que ele substitui neste passo quando pega.
+      const rA = a.isPlayer ? PHYS.player.radius : PHYS.bot.radius;
+      const rB = b.isPlayer ? PHYS.player.radius : PHYS.bot.radius;
+      const bounceReach = rA + rB + 0.12;
+      if (d2 < bounceReach * bounceReach && (tryHeadBounce(a, b) || tryHeadBounce(b, a))) {
+        continue;
+      }
+
       if (d2 >= minDist * minDist) continue;
 
       let d = Math.sqrt(d2);
@@ -2638,6 +2678,38 @@ function applyRemoteElim(msg) {
   updateHud();
 }
 
+// Emojis rápidos: mostram no próprio bean na hora e, online, viajam como
+// evento confiável (host retransmite aos outros). Teclas 1-4 ou barra.
+const EMOTES = ['😂', '💀', '👑', '🔥'];
+
+function applyRemoteEmote(ch, emoji) {
+  if (ch && EMOTES.includes(emoji)) showBeanEmote(ch.bean, emoji, visualTime);
+}
+
+function sendEmote(emoji) {
+  if (!EMOTES.includes(emoji) || state.spectating) return;
+  showBeanEmote(player.bean, emoji, visualTime);
+  if (net.role === 'host') {
+    netBroadcast({ type: 'emote', slot: 0, emoji });
+  } else if (net.role === 'client') {
+    netSendToHost({ type: 'emote', slot: net.selfSlot, emoji });
+  }
+}
+
+function onNetEmote(msg) {
+  applyRemoteEmote(clientCharForSlot(msg.slot), msg.emoji);
+}
+
+function onNetRemoteEmote(msg, fromPeerId) {
+  const slot = net.slotByPeer.get(fromPeerId);
+  if (slot != null) applyRemoteEmote(hostCharForSlot(slot), msg.emoji);
+  netBroadcast(msg, fromPeerId);
+}
+
+function syncEmoteBar() {
+  if (ui.emoteBar) ui.emoteBar.style.display = state.mode === 'playing' ? 'flex' : 'none';
+}
+
 // Skin do remoto: aplica o traje completo quando o id muda (snapshot/state
 // trazem a skin a cada pacote; sem mudança, custo zero por pacote).
 function applyRemoteSkin(ch, skinId) {
@@ -2734,6 +2806,7 @@ function onNetDisconnect() {
 // slots; cliente manda o próprio estado. Fora de partida, nada trafega.
 function netTick(dt) {
   syncLeaveMatchBtn();
+  syncEmoteBar();
   if (net.role === 'offline') return;
   syncNameTags();
   updateSpectateBar();
@@ -3070,6 +3143,10 @@ window.addEventListener('keydown', (e) => {
   }
   if (state.spectating && (code === 'ArrowLeft' || code === 'ArrowRight')) {
     cycleSpectate(code === 'ArrowRight' ? 1 : -1);
+    return;
+  }
+  if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') {
+    sendEmote(EMOTES[Number(code.slice(-1)) - 1]);
     return;
   }
 
@@ -3511,6 +3588,8 @@ netOnHandlers({
   onSpawn: onNetSpawn,
   onBreak: (msg) => applyRemoteBreak(msg.wallSeq, msg.boxIndex),
   onElim: (msg) => applyRemoteElim(msg),
+  onEmote: onNetEmote,
+  onRemoteEmote: onNetRemoteEmote,
   onSnap: onNetSnap,
   onClientState: onNetClientState,
   onRemoteBreak: (msg, fromPeerId) => {
@@ -3611,6 +3690,9 @@ if (ui.btnSpectateSwap) {
 }
 if (ui.btnSpectateExit) {
   ui.btnSpectateExit.addEventListener('click', () => exitSpectateToMenu());
+}
+for (const btn of document.querySelectorAll('.emote-btn')) {
+  btn.addEventListener('click', () => sendEmote(btn.dataset.emoji));
 }
 if (ui.btnLeaveWin) {
   ui.btnLeaveWin.addEventListener('click', () => exitSpectateToMenu());

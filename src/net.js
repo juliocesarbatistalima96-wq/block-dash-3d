@@ -174,6 +174,9 @@ function handleHostMessage(peerId, msg) {
     case 'elim':
       if (net.handlers.onRemoteElim) net.handlers.onRemoteElim(msg, peerId);
       break;
+    case 'emote':
+      if (net.handlers.onRemoteEmote) net.handlers.onRemoteEmote(msg, peerId);
+      break;
     default:
       break;
   }
@@ -257,6 +260,9 @@ function handleClientMessage(msg) {
       break;
     case 'elim':
       if (net.handlers.onElim) net.handlers.onElim(msg);
+      break;
+    case 'emote':
+      if (net.handlers.onEmote) net.handlers.onEmote(msg);
       break;
     case 'snap':
       if (net.handlers.onSnap) net.handlers.onSnap(msg);

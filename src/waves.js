@@ -25,7 +25,10 @@ export const PATTERN_INFO = {
   stairs: { speedMult: 0.9 },
   floatingSpike: { speedMult: 0.92 },
   maze: { speedMult: 0.9 },
-  mix: { speedMult: 0.94 }
+  mix: { speedMult: 0.94 },
+  skybridge: { speedMult: 0.92 },
+  tunnel: { speedMult: 0.9 },
+  lasergrid: { speedMult: 1.0 }
 };
 
 function box(x1, x2, y1, y2, d, extra = {}) {
@@ -81,17 +84,20 @@ export function pickPattern(wave, rng = Math.random) {
     add('laser', 3);
     add('glassgate', 2);
     add('trampoline', 2);
+    add('skybridge', 2);
   }
   if (wave >= 4) {
     add('double', 3);
     add('hazardgate', 3);
     add('sliding', 3);
     add('floatingSpike', 2);
+    add('tunnel', 2);
   }
   if (wave >= 5) {
     add('mix', 2);
     add('slalom', 2);
     add('maze', 2);
+    add('lasergrid', 2);
   }
   if (wave >= 6) add('sweeper', 2);
   if (wave >= 7) add('gauntlet', 2);
@@ -373,6 +379,59 @@ export function buildPattern(name, wave, rng = Math.random) {
         boxes.push(box(x - 1.05, x + 1.05, 0, 1.04, 1.15, { z: 3.2, hazard: true, kind: 'hazard' }));
       });
       boxes.push(box(-W, W, 0, 0.9, 1.35, { kind: 'low' }));
+      break;
+    }
+
+    // Ponte do céu: degraus de subida na frente e passarela elevada longa
+    // (topo ~2,35) sobre o corredor; espinhos ladeiam a entrada dos degraus.
+    // Quem sobe corre por cima da onda inteira; quem fica no chão encara as
+    // paredes altas dos lados da passarela.
+    case 'skybridge': {
+      boxes.push(box(-1.7, 1.7, 0, 0.8, 1.4, { z: 3.4, kind: 'low' }));
+      boxes.push(box(-1.7, 1.7, 0, 1.45, 1.4, { z: 2.1, kind: 'low' }));
+      boxes.push(box(-1.7, 1.7, 0, 1.95, 1.4, { z: 0.8, kind: 'low' }));
+      boxes.push(box(-1.7, 1.7, 1.95, 2.35, 9.5, { z: -1.6, kind: 'low' }));
+      boxes.push(box(-W, -1.7, 0, 2.65, 9.5, { z: -1.6, kind: 'tall' }));
+      boxes.push(box(1.7, W, 0, 2.65, 9.5, { z: -1.6, kind: 'tall' }));
+      boxes.push(box(-W, -1.7, 0, 0.85, 2.6, { z: 4.4, hazard: true, kind: 'hazard' }));
+      boxes.push(box(1.7, W, 0, 0.85, 2.6, { z: 4.4, hazard: true, kind: 'hazard' }));
+      break;
+    }
+
+    // Túnel: parede espessa dupla com colunas douradas desencontradas nas
+    // duas fileiras e espinhos no corredor entre elas — a rota quebra numa
+    // fileira e fecha na outra.
+    case 'tunnel': {
+      const rowD = 1.5;
+      boxes.push(box(-W, -3.2, 0, 2.65, rowD, { z: 1.4, kind: 'tall' }));
+      boxes.push(box(-3.2, -1.4, 0, 2.2, rowD, { z: 1.4, breakable: true, kind: 'break' }));
+      boxes.push(box(-1.4, 1.4, 0, 2.65, rowD, { z: 1.4, kind: 'tall' }));
+      boxes.push(box(1.4, 3.2, 0, 2.2, rowD, { z: 1.4, breakable: true, kind: 'break' }));
+      boxes.push(box(3.2, W, 0, 2.65, rowD, { z: 1.4, kind: 'tall' }));
+      boxes.push(box(-W, -1.6, 0, 2.65, rowD, { z: -1.4, kind: 'tall' }));
+      boxes.push(box(-1.6, 0.2, 0, 2.2, rowD, { z: -1.4, breakable: true, kind: 'break' }));
+      boxes.push(box(0.2, 3.4, 0, 2.65, rowD, { z: -1.4, kind: 'tall' }));
+      boxes.push(box(3.4, 5.2, 0, 2.2, rowD, { z: -1.4, breakable: true, kind: 'break' }));
+      boxes.push(box(5.2, W, 0, 2.65, rowD, { z: -1.4, kind: 'tall' }));
+      boxes.push(box(-3.2, -1.4, 0, 0.85, 1.3, { z: 0, hazard: true, kind: 'hazard' }));
+      boxes.push(box(1.4, 3.2, 0, 0.85, 1.3, { z: 0, hazard: true, kind: 'hazard' }));
+      break;
+    }
+
+    // Grade de laser: laser baixo na frente (pula), miolo quebrável no meio
+    // (dash abre) e laser alto atrás (passa por baixo correndo).
+    case 'lasergrid': {
+      boxes.push({
+        x: 0, y: 0.52, z: 1.8, w: W * 2, h: 0.2, d: 0.45,
+        laser: true, breakable: false, hazard: false, kind: 'laser'
+      });
+      boxes.push(box(-W, -3.5, 0, 2.65, 1.2, { kind: 'tall' }));
+      boxes.push(box(-3.5, 3.5, 0, 2.3, 1.2, { breakable: true, kind: 'break' }));
+      boxes.push(box(3.5, W, 0, 2.65, 1.2, { kind: 'tall' }));
+      boxes.push({
+        x: 0, y: 1.65, z: -1.8, w: W * 2, h: 0.2, d: 0.45,
+        laser: true, breakable: false, hazard: false, kind: 'laserHigh'
+      });
       break;
     }
 
