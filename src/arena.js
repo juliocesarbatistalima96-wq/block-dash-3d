@@ -236,6 +236,36 @@ export function buildArena(scene) {
     }
   }
 
+  // ---------- Pódio holográfico da vitrine (lobby) ----------
+  // Anel neon sob o bean no centro da arena; o main.js liga só no menu e
+  // pulsa as opacidades. Fica no grupo da arena, sem custo quando oculto.
+  const podiumOuterMat = new THREE.MeshBasicMaterial({
+    color: 0x2ee6ff, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false
+  });
+  const podiumGoldMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xffd166).multiplyScalar(1.25),
+    transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false
+  });
+  const podiumDiscMat = new THREE.MeshBasicMaterial({
+    color: 0x2ee6ff, transparent: true, opacity: 0.1, depthWrite: false
+  });
+  const podium = new THREE.Group();
+  const podiumDisc = new THREE.Mesh(new THREE.CircleGeometry(1.12, 48), podiumDiscMat);
+  podiumDisc.rotation.x = -Math.PI / 2;
+  podiumDisc.position.y = 0.015;
+  podiumDisc.renderOrder = 2;
+  const podiumOuter = new THREE.Mesh(new THREE.RingGeometry(1.12, 1.42, 56), podiumOuterMat);
+  podiumOuter.rotation.x = -Math.PI / 2;
+  podiumOuter.position.y = 0.02;
+  podiumOuter.renderOrder = 3;
+  const podiumGold = new THREE.Mesh(new THREE.RingGeometry(0.78, 0.88, 48), podiumGoldMat);
+  podiumGold.rotation.x = -Math.PI / 2;
+  podiumGold.position.y = 0.025;
+  podiumGold.renderOrder = 3;
+  podium.add(podiumDisc, podiumOuter, podiumGold);
+  podium.visible = false;
+  group.add(podium);
+
   // ---------- Luzes ----------
   const hemi = new THREE.HemisphereLight(0x3b6fa8, 0x05070f, 1.15);
   scene.add(hemi);
@@ -265,5 +295,8 @@ export function buildArena(scene) {
   cyan.position.set(17, 7, 12);
   scene.add(cyan);
 
-  return { group, platform, hemi, dir, pink, cyan, gridMat, fenceMat, fenceCoreMat };
+  return {
+    group, platform, hemi, dir, pink, cyan, gridMat, fenceMat, fenceCoreMat,
+    podium, podiumMats: [podiumOuterMat, podiumGoldMat, podiumDiscMat]
+  };
 }

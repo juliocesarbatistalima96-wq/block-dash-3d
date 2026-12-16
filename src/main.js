@@ -675,6 +675,7 @@ const ui = {
     dead: document.getElementById('screen-dead')
   },
   menuBest: document.getElementById('menu-best'),
+  menuWaveBest: document.getElementById('menu-wave-best'),
   skinHint: document.getElementById('skin-hint'),
   btnQuality: document.getElementById('btn-quality'),
   btnBotReset: document.getElementById('btn-bot-reset'),
@@ -699,6 +700,11 @@ const ui = {
   btnLeaveDead: document.getElementById('btn-leave-dead'),
   btnLeaveMatch: document.getElementById('btn-leave-match'),
   btnPauseLeave: document.getElementById('btn-pause-leave'),
+  btnSkinsDrawer: document.getElementById('btn-skins-drawer'),
+  skinDrawer: document.getElementById('skin-drawer'),
+  btnHowto: document.getElementById('btn-howto'),
+  howtoModal: document.getElementById('howto-modal'),
+  btnHowtoClose: document.getElementById('btn-howto-close'),
   hudAliveMax: document.getElementById('hud-alive-max'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
@@ -930,6 +936,7 @@ function syncRecordHighlight() {
   const text = hot ? fmt(state.bestTime) : '—';
   ui.menuBest.textContent = text;
   ui.best.textContent = text;
+  if (ui.menuWaveBest) ui.menuWaveBest.textContent = String(state.bestWave);
   ui.menuBest.classList.toggle('is-hot', hot);
   ui.best.classList.toggle('is-hot', hot);
 }
@@ -3115,6 +3122,36 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button === 0) playerDashKey();
 });
 
+// Vitrine do lobby: arrastar na tela gira o bean no próprio eixo (o menu não
+// captura o toque, então o canvas recebe o gesto inteiro).
+let lobbyDragging = false;
+let lobbyLastX = 0;
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (state.mode !== 'menu') return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  lobbyDragging = true;
+  lobbyLastX = e.clientX;
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch {
+    /* ponteiro sintético: segue sem captura */
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!lobbyDragging || state.mode !== 'menu') return;
+  const dx = e.clientX - lobbyLastX;
+  lobbyLastX = e.clientX;
+  player.bean.group.rotation.y += dx * 0.012;
+});
+
+for (const endType of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(endType, () => {
+    lobbyDragging = false;
+  });
+}
+
 // ───────────────────────────── Touch ─────────────────────────────
 // Joystick à esquerda e um botão único à direita que repete o Espaço: pula no
 // chão/coyote e dá dash no ar. O CSS só mostra o bloco em telas com pointer:
@@ -3491,6 +3528,22 @@ netOnHandlers({
   onDisconnect: onNetDisconnect
 });
 
+if (ui.btnSkinsDrawer) {
+  ui.btnSkinsDrawer.addEventListener('click', () => {
+    if (ui.skinDrawer) ui.skinDrawer.classList.toggle('hidden');
+  });
+}
+if (ui.btnHowto) {
+  ui.btnHowto.addEventListener('click', () => {
+    if (ui.howtoModal) ui.howtoModal.classList.remove('hidden');
+  });
+}
+if (ui.btnHowtoClose) {
+  ui.btnHowtoClose.addEventListener('click', () => {
+    if (ui.howtoModal) ui.howtoModal.classList.add('hidden');
+  });
+}
+
 if (ui.btnOnline) {
   ui.btnOnline.addEventListener('click', () => {
     showOnlinePanel(true);
@@ -3739,15 +3792,24 @@ function updateCamera(dt) {
     player.vel.set(0, 0, 0);
     player.runSpeed = 0;
     player.grounded = true;
-    // Vitrine 360°: o bean gira devagar no menu para mostrar frente e os
-    // acessórios das costas (katana, jetpack, escudo, asas, capa) ao trocar
-    // de skin nas bolinhas. Em partida quem manda é o facing do movimento.
-    player.bean.group.rotation.y += dt * 0.75;
-
-    const a = visualTime * 0.16;
-    camDesired.set(Math.cos(a) * 13.2, 4.9 + Math.sin(visualTime * 0.36) * 0.45, Math.sin(a) * 13.2 - 2.2);
-    camTarget.set(0, 1.15, -3.6);
+    // Vitrine do lobby: câmera frontal-3/4 próxima enquadrando o bean inteiro
+    // no centro (bots da demo ao fundo). O giro é do personagem — automático
+    // suave quando ninguém está arrastando, manual enquanto arrasta.
+    if (!lobbyDragging) player.bean.group.rotation.y += dt * 0.75;
+    camDesired.set(0, 2.35, 4.6);
+    camTarget.set(0, 1.05, 0);
+    if (arenaRefs.podium) {
+      arenaRefs.podium.visible = true;
+      const pulse = Math.sin(visualTime * 2.2);
+      const mats = arenaRefs.podiumMats;
+      if (mats) {
+        mats[0].opacity = 0.5 + pulse * 0.16;
+        mats[1].opacity = 0.75 + Math.sin(visualTime * 2.2 + 1) * 0.18;
+        mats[2].opacity = 0.09 + pulse * 0.035;
+      }
+    }
   } else {
+    if (arenaRefs.podium) arenaRefs.podium.visible = false;
     const spectated = state.spectating ? spectateChar(state.spectateSlot) : null;
     const p = spectated && spectated.alive ? spectated.pos : player.pos;
     camDesired.set(p.x * 0.55, 6.4 + Math.max(-1, p.y) * 0.28, p.z + 9.8);
@@ -3837,8 +3899,8 @@ if (salaParam.length === 4) {
   setOnlineStatus(`ENTRANDO NA SALA ${salaParam}…`);
   netJoinRoom(salaParam).catch(() => {});
 }
-camLook.set(0, 1.15, -3.6);
-camera.position.set(13.2, 4.9, -2.2);
+camLook.set(0, 1.05, 0);
+camera.position.set(0, 2.35, 4.6);
 camera.lookAt(camLook);
 
 window.addEventListener('resize', () => {

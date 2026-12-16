@@ -56,42 +56,42 @@
     <div id="toast" class="toast"></div>
 
     <!-- MENU -->
-    <section id="screen-menu" class="screen">
-      <div class="menu-inner">
-        <p class="eyebrow">ARCADE · 16 COMPETITORES · 1 SOBREVIVENTE</p>
-        <h1 class="title">BLOCK<span>DASH</span></h1>
+    <section id="screen-menu" class="screen lobby-screen">
+      <div class="lobby-profile">
+        <svg class="lobby-profile-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 8l4.2 3.2L12 5l4.8 6.2L21 8v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>
+        <div class="lobby-profile-rows">
+          <span class="lobby-profile-row">RECORDE <b id="menu-best">—</b></span>
+          <span class="lobby-profile-row">ONDA MÁX <b id="menu-wave-best">0</b></span>
+        </div>
+      </div>
+
+      <div class="lobby-header">
+        <h1 class="lobby-title">BLOCK<span>DASH</span></h1>
+        <p class="lobby-sub">ARCADE · 16 COMPETITORES · 1 SOBREVIVENTE</p>
+      </div>
+
+      <div class="lobby-left">
+        <button id="btn-skins-drawer" class="btn lobby-side-btn" type="button" aria-label="Abrir gaveta de skins">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7.6" r="3.1" fill="currentColor"/><path fill="currentColor" d="M4.8 20.4c1.1-3.6 3.8-5.4 7.2-5.4s6.1 1.8 7.2 5.4z"/></svg>
+          SKINS
+        </button>
+        <button id="btn-howto" class="btn small ghost lobby-side-btn" type="button">COMO JOGAR</button>
+      </div>
+
+      <div id="skin-drawer" class="lobby-skins-drawer hidden">
+        <div class="drawer-title">SKINS</div>
+        <div id="skin-picker" class="skin-picker" role="group" aria-label="Skins do personagem"></div>
+        <p id="skin-hint" class="skin-hint">—</p>
+      </div>
+
+      <div id="howto-modal" class="lobby-howto hidden">
+        <div class="howto-title">COMO JOGAR</div>
         <p class="tagline">Paredes infinitas vêm do fundo da pista. Pule, desvie e dê dash.<br />A plataforma termina — o vazio não.</p>
         <p class="legend">
           <span class="legend-item"><i class="chip gold"></i> bloco dourado: dash quebra</span>
           <span class="legend-item"><i class="chip hazard"></i> espinhos: empurram e atordoam</span>
           <span class="legend-item"><i class="chip laser"></i> laser: elimina ao toque</span>
         </p>
-        <button id="btn-play" class="btn primary">JOGAR</button>
-        <button id="btn-online" class="btn online-btn" type="button">JOGAR ONLINE</button>
-
-        <!-- Painel de sala P2P (PeerJS): criar com código, copiar link ou
-             entrar com código (ou direto pela URL ?sala=XXXX). Só aparece no
-             menu; durante a partida quem manda é a simulação sincronizada. -->
-        <div id="online-panel" class="online-panel hidden">
-          <div class="online-row">
-            <button id="btn-create-room" class="btn small" type="button">CRIAR SALA</button>
-            <span id="room-code" class="room-code">----</span>
-            <button id="btn-copy-room" class="btn small ghost" type="button">COPIAR LINK</button>
-          </div>
-          <div class="online-row">
-            <span id="room-count" class="room-count">JOGADORES NA SALA: 1/16</span>
-            <button id="btn-start-online" class="btn small primary" type="button" disabled>INICIAR PARTIDA</button>
-          </div>
-          <div class="online-row">
-            <input id="input-room-code" class="room-input" type="text" maxlength="4" autocomplete="off"
-              autocapitalize="characters" spellcheck="false" placeholder="CÓDIGO"
-              aria-label="Código da sala" />
-            <button id="btn-join-room" class="btn small" type="button">ENTRAR</button>
-          </div>
-          <div id="online-status" class="online-status" role="status">OFFLINE — CRIE UMA SALA OU ENTRE COM UM CÓDIGO.</div>
-          <button id="btn-online-back" class="btn small ghost" type="button">VOLTAR</button>
-        </div>
-
         <!-- Dicas de controle: duas versões, uma por tipo de ponteiro. O CSS
              mostra .controls-desktop em pointer: fine e .controls-mobile em
              pointer: coarse; nunca as duas ao mesmo tempo. -->
@@ -114,11 +114,33 @@
             <span class="ctrl-mobile-text"><b>BOTÃO DIREITO</b> — pular / dash no ar</span>
           </div>
         </div>
+        <button id="btn-howto-close" class="btn small" type="button">FECHAR</button>
+      </div>
 
-        <div id="skin-picker" class="skin-picker" role="group" aria-label="Skins do personagem"></div>
-        <p id="skin-hint" class="skin-hint">—</p>
+      <div class="lobby-actions">
+        <button id="btn-online" class="btn lobby-online-btn" type="button">ONLINE / SALA</button>
+        <button id="btn-play" class="btn primary lobby-play-btn">JOGAR</button>
+      </div>
 
-        <p class="record-line">RECORDE <b id="menu-best">—</b></p>
+      <!-- Painel de sala P2P (PeerJS): gaveta à direita, sem cobrir o boneco. -->
+      <div id="online-panel" class="online-panel lobby-online-panel hidden">
+        <div class="online-row">
+          <button id="btn-create-room" class="btn small" type="button">CRIAR SALA</button>
+          <span id="room-code" class="room-code">----</span>
+          <button id="btn-copy-room" class="btn small ghost" type="button">COPIAR LINK</button>
+        </div>
+        <div class="online-row">
+          <span id="room-count" class="room-count">JOGADORES NA SALA: 1/16</span>
+          <button id="btn-start-online" class="btn small primary" type="button" disabled>INICIAR PARTIDA</button>
+        </div>
+        <div class="online-row">
+          <input id="input-room-code" class="room-input" type="text" maxlength="4" autocomplete="off"
+            autocapitalize="characters" spellcheck="false" placeholder="CÓDIGO"
+            aria-label="Código da sala" />
+          <button id="btn-join-room" class="btn small" type="button">ENTRAR</button>
+        </div>
+        <div id="online-status" class="online-status" role="status">OFFLINE — CRIE UMA SALA OU ENTRE COM UM CÓDIGO.</div>
+        <button id="btn-online-back" class="btn small ghost" type="button">VOLTAR</button>
       </div>
     </section>
 
