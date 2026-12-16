@@ -1572,8 +1572,12 @@ function simulateCharacter(ch, h, intent) {
 
   if (carried > 0) ch.pos.z += carried * h;
 
-  // Plataforma: só há chão dentro dos limites.
-  if (Math.abs(ch.pos.x) <= ARENA.halfW && Math.abs(ch.pos.z) <= ARENA.halfL) {
+  // Plataforma: só há chão dentro dos limites — e o painel sob os pés
+  // precisa estar solid/warning; falling/gone é buraco de verdade (killY).
+  const floorTile = arenaRefs.tileAt ? arenaRefs.tileAt(ch.pos.x, ch.pos.z) : null;
+  const hasFloor =
+    !floorTile || floorTile.state === 'solid' || floorTile.state === 'warning';
+  if (hasFloor && Math.abs(ch.pos.x) <= ARENA.halfW && Math.abs(ch.pos.z) <= ARENA.halfL) {
     if (ch.pos.y <= 0) {
       ch.pos.y = 0;
       if (ch.vel.y < 0) ch.vel.y = 0;
@@ -1945,6 +1949,7 @@ function findSafeX(px, pz, r, bot) {
 
   for (let x = -ARENA.halfW + 0.75; x <= ARENA.halfW - 0.75; x += 0.55) {
     let blocked = false;
+    let tilePenalty = 0;
     for (const wall of walls) {
       const wz = wall.group.position.z;
       if (wz > pz + 2.5 || wz < pz - 8) continue;
@@ -1982,9 +1987,16 @@ function findSafeX(px, pz, r, bot) {
       }
       if (blocked) break;
     }
+    // Painéis desmoronando à frente: buraco bloqueia a faixa; warning apenas
+    // encarece a faixa no score (o pulo de fuga é do decideBot).
+    if (!blocked && arenaRefs.tileAt) {
+      const ahead = arenaRefs.tileAt(x, pz - 2.2);
+      if (ahead && (ahead.state === 'gone' || ahead.state === 'falling')) blocked = true;
+      else if (ahead && ahead.state === 'warning') tilePenalty = 2.5;
+    }
     if (blocked) continue;
 
-    const score = Math.abs(x - px) + Math.abs(x - bot.preferredX) * 0.22;
+    const score = Math.abs(x - px) + Math.abs(x - bot.preferredX) * 0.22 + tilePenalty;
     if (score < bestScore) {
       bestScore = score;
       bestX = x;
@@ -2077,6 +2089,19 @@ function decideBot(bot, dec) {
   }
 
   dec.mx = Math.max(-1, Math.min(1, (safeX - px) * 1.8));
+
+  // Chão desmoronando sob os pés ou buraco logo à frente: pula para sair —
+  // bots fracos às vezes não reagem a tempo (erro natural de perícia).
+  if (bot.grounded && arenaRefs.tileAt && Math.random() < 0.35 + bot.skill * 0.6) {
+    const underTile = arenaRefs.tileAt(px, pz);
+    const aheadTile = arenaRefs.tileAt(px, pz - 2.2);
+    if (
+      (underTile && underTile.state === 'warning') ||
+      (aheadTile && (aheadTile.state === 'gone' || aheadTile.state === 'falling'))
+    ) {
+      dec.jump = true;
+    }
+  }
 
   if (!threat) return;
 
@@ -2636,6 +2661,94 @@ function onAgainClick() {
   startGame();
 }
 
+// ── Chão que desmorona (painéis dinâmicos da arena) ──
+// Ciclo por painel: solid → warning (1,6s piscando) → falling (0,8s) → gone
+// (até completar 4,5s de queda) → rising (0,9s) → solid. Os sorteios usam um
+// PRNG dedicado semeado da semente da partida — stream SEPARADO do de spawns
+// para o consumo não dessincronizar entre host e clientes.
+let tileTimer = 3.8;
+let tileRng = null;
+const TILE_WARNING_T = 1.6;
+const TILE_FALL_T = 0.8;
+const TILE_FALLEN_T = 4.5;
+const TILE_RISE_T = 0.9;
+
+function tileInterval() {
+  return Math.max(2.4, 3.8 - Math.max(0, state.wave - 3) * 0.12);
+}
+
+function triggerTileCycle() {
+  const tiles = arenaRefs.tiles;
+  if (!tiles || !tiles.length) return;
+  const rng = tileRng || Math.random;
+  let active = 0;
+  for (const t of tiles) if (t.state !== 'solid') active++;
+  let want = 2 + Math.floor(rng() * 3);
+  want = Math.min(want, Math.max(0, Math.floor(tiles.length * 0.3) - active));
+  let guard = 0;
+  while (want > 0 && guard++ < 40) {
+    const t = tiles[Math.floor(rng() * tiles.length)];
+    if (t.state !== 'solid') continue;
+    t.state = 'warning';
+    t.timer = 0;
+    want--;
+  }
+}
+
+function updateTiles(h) {
+  const tiles = arenaRefs.tiles;
+  if (!tiles) return;
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    if (t.state === 'solid') continue;
+    t.timer += h;
+    if (t.state === 'warning') {
+      t.mat.emissive.setHex(0xff4400);
+      t.mat.emissiveIntensity = 0.55 + Math.sin(state.time * 16 + i) * 0.45;
+      t.mesh.position.y = t.baseY + Math.sin(state.time * 38 + i * 1.7) * 0.04;
+      if (t.timer >= TILE_WARNING_T) {
+        t.state = 'falling';
+        t.timer = 0;
+        fx.burst(_tmpVec.set(t.cx, 0.15, t.cz), 0xff9d2e, 12, {
+          speed: 4, up: 3, life: 0.5, size: 0.12, glow: true
+        });
+      }
+    } else if (t.state === 'falling') {
+      const p = Math.min(1, t.timer / TILE_FALL_T);
+      t.mesh.position.y = t.baseY - 2.4 * p * p;
+      t.mesh.rotation.x = p * 0.4 * t.tiltDir;
+      t.mat.emissiveIntensity = Math.max(0, 0.8 - p);
+      if (t.timer >= TILE_FALL_T) {
+        t.state = 'gone';
+        t.timer = 0;
+        t.mesh.visible = false;
+      }
+    } else if (t.state === 'gone') {
+      if (t.timer >= TILE_FALLEN_T - TILE_FALL_T) {
+        t.state = 'rising';
+        t.timer = 0;
+        t.mesh.visible = true;
+        t.mesh.position.y = t.baseY - 2.4;
+        t.mesh.rotation.x = 0.4 * t.tiltDir;
+      }
+    } else if (t.state === 'rising') {
+      const p = Math.min(1, t.timer / TILE_RISE_T);
+      const ease = 1 - (1 - p) * (1 - p);
+      t.mesh.position.y = t.baseY - 2.4 * (1 - ease);
+      t.mesh.rotation.x = 0.4 * t.tiltDir * (1 - ease);
+      t.mat.emissive.setHex(0x2ee6ff);
+      t.mat.emissiveIntensity = (1 - p) * 0.9;
+      if (t.timer >= TILE_RISE_T) {
+        t.state = 'solid';
+        t.timer = 0;
+        t.mesh.position.y = t.baseY;
+        t.mesh.rotation.x = 0;
+        t.mat.emissiveIntensity = 0;
+      }
+    }
+  }
+}
+
 function stepBot(bot, index, h) {
   if (!bot.alive) {
     // Slot online sem humano: fica morto e invisível, sem cair eternamente.
@@ -2776,6 +2889,7 @@ function startOnlineMatch() {
   if (net.role !== 'host') return;
   const seed = (Math.random() * 0xffffffff) >>> 0;
   hostRng = createSeededRng(seed);
+  tileRng = createSeededRng((seed ^ 0x9e3779b9) >>> 0);
   beginOnlineMatch();
   netBroadcast({ type: 'start', seed, humans: netHumanSlots() });
 }
@@ -2783,6 +2897,7 @@ function startOnlineMatch() {
 function onNetStart(msg) {
   if (net.role !== 'client') return;
   clientRng = createSeededRng(msg.seed >>> 0);
+  tileRng = createSeededRng((msg.seed ^ 0x9e3779b9) >>> 0);
   clientHumanSlots.clear();
   if (Array.isArray(msg.humans)) {
     for (const slot of msg.humans) clientHumanSlots.add(slot);
@@ -3359,6 +3474,8 @@ function resetGame() {
   state.spectating = false;
   state.spectateSlot = -1;
   state.spectatePending = false;
+  tileTimer = 3.8;
+  if (arenaRefs.resetTiles) arenaRefs.resetTiles();
   state.shake = 0;
   state.fovKick = 0;
   state.deaths.length = 0;
@@ -3449,6 +3566,9 @@ function resetDemo() {
   for (const wall of walls) disposeWall(wall);
   walls.length = 0;
   fx.clear();
+  // Menu sempre com o chão inteiro: ciclo de painéis só roda em partida.
+  tileTimer = 3.8;
+  if (arenaRefs.resetTiles) arenaRefs.resetTiles();
 
   demo.timer = DEMO.firstDelay;
   demo.spawnIndex = 0;
@@ -3738,6 +3858,9 @@ function fixedUpdate(h) {
   const running = state.mode === 'playing' || state.mode === 'dying';
   if (!running) return;
 
+  // Painéis avançam em playing e dying (a morte curta não congela o chão).
+  updateTiles(h);
+
   if (state.mode === 'playing') {
     state.time += h;
 
@@ -3755,6 +3878,16 @@ function fixedUpdate(h) {
     state.spawnTimer -= h;
     // Cliente não tem spawner local: parede só nasce do evento spawn do host.
     if (state.spawnTimer <= 0 && net.role !== 'client') spawnPattern();
+
+    // Chão que desmorona a partir da onda 3: ciclo temporizado, sorteio pelo
+    // PRNG dedicado (idêntico nos clientes assemblados na mesma semente).
+    if (state.wave >= 3) {
+      tileTimer -= h;
+      if (tileTimer <= 0) {
+        triggerTileCycle();
+        tileTimer = tileInterval();
+      }
+    }
 
     updateMovingBoxes();
 
@@ -4032,6 +4165,7 @@ window.BlockDash = {
     return { ...quality(), ratio: qualityRatio(), botCount: bots.length, fixed: FIXED };
   },
   bloom,
+  arenaRefs,
   net,
   startOnlineMatch,
   spectateChar,

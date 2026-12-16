@@ -26,18 +26,61 @@ export function buildArena(scene) {
     new THREE.BoxGeometry(halfW * 2, ARENA.thickness, halfL * 2),
     new THREE.MeshStandardMaterial({ color: 0x091422, roughness: 0.88, metalness: 0.18 })
   );
-  platform.position.y = -ARENA.thickness / 2;
+  // Topo rebaixado: os painéis dinâmicos formam o piso de verdade; quando um
+  // some, o buraco lê como vazio em vez de revelar esta caixa como chão.
+  platform.position.y = -0.6 - ARENA.thickness / 2;
   platform.receiveShadow = true;
   group.add(platform);
 
-  const top = new THREE.Mesh(
-    new THREE.PlaneGeometry(halfW * 2 - 0.24, halfL * 2 - 0.24),
-    new THREE.MeshStandardMaterial({ color: 0x0d1d31, roughness: 0.72, metalness: 0.28 })
-  );
-  top.rotation.x = -Math.PI / 2;
-  top.position.y = 0.006;
-  top.receiveShadow = true;
-  group.add(top);
+  // ---------- Painéis do chão dinâmico (5 × 8) ----------
+  // Cada painel é uma caixa fina com material próprio (o ciclo warning tinge
+  // o emissive por painel). A grade neon de linhas acima continua intacta.
+  const TILE_COLS = 5;
+  const TILE_ROWS = 8;
+  const tileW = (halfW * 2) / TILE_COLS;
+  const tileD = (halfL * 2) / TILE_ROWS;
+  const TILE_Y = -0.054;
+  const tileGeo = new THREE.BoxGeometry(tileW - 0.07, 0.12, tileD - 0.07);
+  const tiles = [];
+  for (let row = 0; row < TILE_ROWS; row++) {
+    for (let col = 0; col < TILE_COLS; col++) {
+      const x1 = -halfW + col * tileW;
+      const z1 = -halfL + row * tileD;
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x0d1d31, roughness: 0.72, metalness: 0.28,
+        emissive: 0x000000, emissiveIntensity: 0
+      });
+      const mesh = new THREE.Mesh(tileGeo, mat);
+      mesh.position.set(x1 + tileW / 2, TILE_Y, z1 + tileD / 2);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      tiles.push({
+        x1, x2: x1 + tileW, z1, z2: z1 + tileD,
+        cx: x1 + tileW / 2, cz: z1 + tileD / 2,
+        state: 'solid', timer: 0, mesh, mat, baseY: TILE_Y,
+        tiltDir: (row + col) % 2 === 0 ? 1 : -1
+      });
+    }
+  }
+
+  function tileAt(x, z) {
+    if (x < -halfW || x > halfW || z < -halfL || z > halfL) return null;
+    const col = Math.max(0, Math.min(TILE_COLS - 1, Math.floor((x + halfW) / tileW)));
+    const row = Math.max(0, Math.min(TILE_ROWS - 1, Math.floor((z + halfL) / tileD)));
+    return tiles[row * TILE_COLS + col];
+  }
+
+  function resetTiles() {
+    for (const t of tiles) {
+      t.state = 'solid';
+      t.timer = 0;
+      t.mesh.visible = true;
+      t.mesh.position.y = t.baseY;
+      t.mesh.rotation.set(0, 0, 0);
+      t.mat.emissive.setHex(0x000000);
+      t.mat.emissiveIntensity = 0;
+    }
+  }
 
   // ---------- Grade ----------
   const gridPts = [];
@@ -311,6 +354,7 @@ export function buildArena(scene) {
 
   return {
     group, platform, hemi, dir, pink, cyan, gridMat, fenceMat, fenceCoreMat,
-    podium, podiumMats: [podiumOuterMat, podiumGoldMat, podiumDiscMat]
+    podium, podiumMats: [podiumOuterMat, podiumGoldMat, podiumDiscMat],
+    tiles, tileAt, resetTiles
   };
 }
