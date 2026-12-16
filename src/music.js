@@ -530,8 +530,12 @@ function createYtPlayer() {
       },
       onStateChange: (e) => {
         // PLAYING (1) é a única prova de que o ID atual tocou: zera a contagem
-        // da rotação para o próximo erro começar a fila do zero.
-        if (Number(e?.data) === 1) fallbackTries = 0;
+        // da rotação para o próximo erro começar a fila do zero e limpa o
+        // status de erro que estava grudado na tela.
+        if (Number(e?.data) === 1) {
+          fallbackTries = 0;
+          setStatus('');
+        }
       },
       onError: (e) => {
         handlePlayerError(Number(e?.data) || 0);
@@ -758,7 +762,11 @@ export function mountMusic() {
   }
 
   if (!resolveOrigin()) {
-    setStatus('file:// BLOQUEIA O EMBED DO YOUTUBE (ERRO 153) — ABRA POR http:// OU https://.', true);
+    // file:// tem origin "null": o YouTube responde 153 e desenha a caixa de
+    // erro nativa ("Erro de configuração do player de vídeo"). Nem cria o
+    // player nesse caso — o painel explica como abrir o jogo direito.
+    setStatus('ERRO 153: ABRA O JOGO POR http:// OU https:// (Vercel ou npm run serve) — file:// NÃO TEM ORIGEM.', true);
+    return;
   }
 
   void loadYouTubeApi()
