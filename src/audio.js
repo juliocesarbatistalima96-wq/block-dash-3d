@@ -3,6 +3,21 @@
 
 const MASTER_GAIN = 0.55;
 
+// Melodia chiptune em semicolcheias (32 passos = 4 compassos C–Am–F–G).
+// 0 = silêncio no passo. O baixo é montado da raiz do acorde em _playStep.
+const MELODY = [
+  76, 0, 79, 84, 79, 0, 81, 79,
+  69, 0, 72, 76, 81, 0, 76, 72,
+  65, 0, 69, 72, 77, 0, 72, 69,
+  67, 0, 71, 74, 79, 0, 74, 71
+];
+const BASS_ROOTS = [36, 33, 29, 31]; // C2 A1 F1 G1 (midi)
+const MUSIC_STEP = 60 / 142 / 2; // 142 BPM, semicolcheia
+
+function midiHz(midi) {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
 class AudioEngine {
   constructor() {
     this.ctx = null;
@@ -11,6 +26,12 @@ class AudioEngine {
     this.muted = false;
     this.started = false;
     this.volume = 1;
+    this.musicOn = false;
+    this._musicWanted = false;
+    this._musicTimer = null;
+    this._musicGain = null;
+    this._beat = 0;
+    this._nextNote = 0;
   }
 
   init() {
@@ -29,6 +50,7 @@ class AudioEngine {
     this.noise = this._noiseBuffer();
     this.started = true;
     this._ambience();
+    if (this._musicWanted) this.setArcadeMusic(true);
   }
 
   setVolume(value) {
@@ -130,14 +152,112 @@ class AudioEngine {
     src.stop(t0 + dur + 0.03);
   }
 
+  // Batida arcade procedural: loop de baixo + melodia chiptune agendado com
+  // lookahead. O gain vai pro master, então volume do SFX e o MUTE mandam
+  // nela junto. Sobe o _musicWanted mesmo sem ctx (o init liga depois).
+  setArcadeMusic(on) {
+    this._musicWanted = !!on;
+    if (!this.ctx) return;
+    if (on && !this.musicOn) {
+      this.musicOn = true;
+      if (!this._musicGain) {
+        this._musicGain = this.ctx.createGain();
+        this._musicGain.gain.value = 0.5;
+        this._musicGain.connect(this.master);
+      }
+      this._beat = 0;
+      this._nextNote = this.ctx.currentTime + 0.06;
+      this._musicTimer = setInterval(() => this._scheduleMusic(), 80);
+      this._scheduleMusic();
+    } else if (!on && this.musicOn) {
+      this.musicOn = false;
+      clearInterval(this._musicTimer);
+      this._musicTimer = null;
+    }
+  }
+
+  _scheduleMusic() {
+    if (!this.musicOn || !this.ctx) return;
+    while (this._nextNote < this.ctx.currentTime + 0.18) {
+      this._playStep(this._beat, this._nextNote);
+      this._nextNote += MUSIC_STEP;
+      this._beat = (this._beat + 1) % 32;
+    }
+  }
+
+  _playStep(step, t) {
+    if (this.muted) return; // o relógio anda, mas nenhum nó é criado no mute
+    const dur = MUSIC_STEP * 0.95;
+    const bar = (step / 8) | 0;
+    const root = BASS_ROOTS[bar];
+    const inBar = step % 8;
+    const bassMidi = inBar % 2 === 0 ? root : root + 7;
+
+    const bass = this.ctx.createOscillator();
+    const bassGain = this.ctx.createGain();
+    bass.type = 'triangle';
+    bass.frequency.value = midiHz(bassMidi);
+    bassGain.gain.setValueAtTime(0.2, t);
+    bassGain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    bass.connect(bassGain).connect(this._musicGain);
+    bass.start(t);
+    bass.stop(t + dur + 0.02);
+
+    const mel = MELODY[step];
+    if (mel > 0) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = midiHz(mel);
+      g.gain.setValueAtTime(0.055, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur * 0.9);
+      osc.connect(g).connect(this._musicGain);
+      osc.start(t);
+      osc.stop(t + dur);
+    }
+
+    if (inBar % 2 === 1 && this.noise) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 6000;
+      const hg = this.ctx.createGain();
+      hg.gain.setValueAtTime(0.025, t);
+      hg.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
+      src.connect(hp).connect(hg).connect(this._musicGain);
+      src.start(t);
+      src.stop(t + 0.05);
+    }
+  }
+
   jump() {
-    this._tone({ freq: 440, to: 780, dur: 0.13, type: 'triangle', gain: 0.16 });
+    // Boing duplo e elástico: dois esticões de pitch dentro de um som só.
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(300, t);
+    osc.frequency.exponentialRampToValueAtTime(640, t + 0.09);
+    osc.frequency.setValueAtTime(420, t + 0.11);
+    osc.frequency.exponentialRampToValueAtTime(880, t + 0.24);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.16, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+    osc.connect(g).connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.3);
     this._noise({ dur: 0.09, gain: 0.05, freq: 2400, q: 0.8 });
   }
 
   dash() {
     this._noise({ dur: 0.22, gain: 0.2, freq: 2200, sweepTo: 260, type: 'bandpass', q: 0.9 });
     this._tone({ freq: 220, to: 70, dur: 0.16, type: 'sawtooth', gain: 0.12 });
+    // Baque de mergulho: thump grave + bafo de ar por baixo do corpo.
+    this._tone({ freq: 150, to: 45, dur: 0.2, type: 'sine', gain: 0.22 });
+    this._noise({ dur: 0.3, gain: 0.14, freq: 500, sweepTo: 120, type: 'lowpass', q: 0.7, delay: 0.02 });
   }
 
   // Recarga do dash pronta: blip curto e agudo, abaixo do resto do mix.

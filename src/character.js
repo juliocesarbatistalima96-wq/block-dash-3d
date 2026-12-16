@@ -620,7 +620,9 @@ export function createBean(color, isPlayer = false) {
     shadowMat,
     phase: Math.random() * Math.PI * 2,
     isPlayer,
-    skinId: null
+    skinId: null,
+    wasGrounded: true,
+    landTimer: 0
   };
 
   updateBean(bean, 0, { speed: 0, grounded: true, vy: 0, dashing: false, alive: true, t: 0 });
@@ -663,6 +665,26 @@ export function updateBean(bean, dt, opts) {
     bean.hatGroup.position.y = 1.34 + Math.sin(t * 3.5) * 0.025;
   }
 
+  // Squash & Stretch: estica ao subir rápido no pulo, achata ao aterrissar
+  // e volta elástico em 0,18s. Só no grupo upper (pés ficam plantados).
+  if (grounded && !bean.wasGrounded) bean.landTimer = 0.18;
+  bean.wasGrounded = grounded;
+  let squashX = 1;
+  let squashY = 1;
+  if (alive && !grounded && vy > 2) {
+    squashX = 0.86;
+    squashY = 1.22;
+  } else if (alive && bean.landTimer > 0) {
+    bean.landTimer = Math.max(0, bean.landTimer - dt);
+    const lk = bean.landTimer / 0.18;
+    squashX = 1 + 0.24 * lk;
+    squashY = 1 - 0.24 * lk;
+  }
+  const squashK = 1 - Math.exp(-16 * dt);
+  bean.upper.scale.x = lerp(bean.upper.scale.x, squashX, squashK);
+  bean.upper.scale.y = lerp(bean.upper.scale.y, squashY, squashK);
+  bean.upper.scale.z = bean.upper.scale.x;
+
   if (!alive) {
     const k = 1 - Math.exp(-6 * dt);
     bean.upper.rotation.x = lerp(bean.upper.rotation.x, 1.15, k);
@@ -671,6 +693,7 @@ export function updateBean(bean, dt, opts) {
     bean.legL.rotation.x = lerp(bean.legL.rotation.x, 0.55, k);
     bean.legR.rotation.x = lerp(bean.legR.rotation.x, -0.55, k);
     bean.upper.position.y = lerp(bean.upper.position.y, 0, k);
+    bean.upper.position.z = lerp(bean.upper.position.z, 0, k);
     bean.eyes.rotation.x = lerp(bean.eyes.rotation.x, 0.4, k);
     return;
   }
@@ -681,6 +704,7 @@ export function updateBean(bean, dt, opts) {
 
   let bodyTilt = 0;
   let bodyY = Math.sin(t * 2.1 + bean.phase * 0.5) * 0.012;
+  let bodyZ = 0;
 
   if (stunned) {
     // Atordoado: corpo inclinado, braços para cima e cambaleio.
@@ -691,13 +715,16 @@ export function updateBean(bean, dt, opts) {
     bean.legR.rotation.x = lerp(bean.legR.rotation.x, 0.5, k);
     bean.eyes.rotation.x = lerp(bean.eyes.rotation.x, 0.15, k);
   } else if (dashing) {
-    bodyTilt = -0.72;
-    bean.armL.rotation.x = lerp(bean.armL.rotation.x, -1.85, k);
-    bean.armR.rotation.x = lerp(bean.armR.rotation.x, -1.85, k);
-    bean.legL.rotation.x = lerp(bean.legL.rotation.x, 0.75, k);
-    bean.legR.rotation.x = lerp(bean.legR.rotation.x, 0.55, k);
+    // Mergulho de barriga (belly dive): corpo quase horizontal rente ao chão,
+    // braços de super-herói pra frente e pernas esticadas atrás.
+    bodyTilt = -1.38;
+    bean.armL.rotation.x = lerp(bean.armL.rotation.x, -1.55, k);
+    bean.armR.rotation.x = lerp(bean.armR.rotation.x, -1.55, k);
+    bean.legL.rotation.x = lerp(bean.legL.rotation.x, 0.95, k);
+    bean.legR.rotation.x = lerp(bean.legR.rotation.x, 0.8, k);
     bean.eyes.rotation.x = lerp(bean.eyes.rotation.x, -0.2, k);
-    bodyY = -0.08;
+    bodyY = -0.34;
+    bodyZ = -0.3;
   } else if (!grounded) {
     const rise = Math.max(-1, Math.min(1, vy / 11));
     bodyTilt = -0.12;
@@ -719,6 +746,7 @@ export function updateBean(bean, dt, opts) {
 
   bean.upper.rotation.x = lerp(bean.upper.rotation.x, bodyTilt, k);
   bean.upper.position.y = lerp(bean.upper.position.y, bodyY, 1 - Math.exp(-18 * dt));
+  bean.upper.position.z = lerp(bean.upper.position.z, bodyZ, 1 - Math.exp(-14 * dt));
   bean.eyes.rotation.x = bean.upper.rotation.x * 0.7;
 }
 

@@ -954,6 +954,10 @@ function showScreen(name) {
   // O stick e os botões touch só existem durante a partida: no menu e nas
   // telas de fim eles ficariam por cima do texto.
   if (ui.touch) ui.touch.classList.toggle('on', name === null);
+  // Música arcade procedural: ligada só com a tela de jogo na frente
+  // (playing/dying compartilham a tela nula); menu, pausa e telas finais
+  // desligam — o gain dela vive no master, então MUTE/volume mandam junto.
+  audio.setArcadeMusic(name === null);
 }
 
 let toastTimer = null;
@@ -1358,6 +1362,8 @@ function simulateCharacter(ch, h, intent) {
           ch.vel.z * inv,
           ch.isPlayer ? 3 : 1
         );
+        // Mergulho do jogador levanta poeira/faísca por baixo do corpo.
+        if (ch.isPlayer) fx.dust(ch.pos, 2, 0xd8fbff);
       }
     }
     ch.dashTime -= h;
@@ -3932,6 +3938,10 @@ let visualTime = 0;
 
 function updateVisuals(dt) {
   visualTime += dt;
+
+  // Palco vivo: nuvens derivando e torcida pulando no ritmo (visual apenas).
+  if (arenaRefs.clouds) arenaRefs.clouds.rotation.y += dt * 0.006;
+  if (arenaRefs.updateCrowd) arenaRefs.updateCrowd(visualTime);
 
   for (const ch of characters) {
     const bean = ch.bean;

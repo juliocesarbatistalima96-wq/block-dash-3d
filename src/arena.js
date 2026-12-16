@@ -18,6 +18,65 @@ export function buildArena(scene) {
   const group = new THREE.Group();
   scene.add(group);
 
+  // ---------- Céu de estádio (gradiente pôr-do-sol) ----------
+  // Domo com shader simples: celeste em cima, roxo no meio, magenta no
+  // horizonte. Substitui o fundo preto espacial; fog não se aplica nele.
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(240, 24, 14),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        top: { value: new THREE.Color(0x2fb4ff) },
+        mid: { value: new THREE.Color(0x7b5cff) },
+        bot: { value: new THREE.Color(0xff5da2) }
+      },
+      vertexShader: `
+        varying vec3 vPos;
+        void main() {
+          vPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        varying vec3 vPos;
+        uniform vec3 top;
+        uniform vec3 mid;
+        uniform vec3 bot;
+        void main() {
+          float h = normalize(vPos).y;
+          vec3 c = h > 0.22
+            ? mix(mid, top, smoothstep(0.22, 0.72, h))
+            : mix(bot, mid, smoothstep(-0.28, 0.22, h));
+          gl_FragColor = vec4(c, 1.0);
+        }`
+    })
+  );
+  group.add(sky);
+
+  // Nuvens low-poly flutuando: grupos de esferas achatadas com geometria
+  // compartilhada; o main.js gira o grupo devagar (deriva drift).
+  const clouds = new THREE.Group();
+  const cloudGeo = new THREE.SphereGeometry(1, 10, 8);
+  const cloudMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 1, flatShading: true, emissive: 0xbdd3ff, emissiveIntensity: 0.6
+  });
+  for (let i = 0; i < 10; i++) {
+    const cloud = new THREE.Group();
+    const puffs = 3 + (i % 3);
+    for (let j = 0; j < puffs; j++) {
+      const puff = new THREE.Mesh(cloudGeo, cloudMat);
+      puff.position.set(j * 1.5 - puffs * 0.7, (j % 2) * 0.3, ((j % 3) - 1) * 0.5);
+      puff.scale.set(2.1 - j * 0.25, 0.75, 1.25);
+      cloud.add(puff);
+    }
+    const angle = (i / 10) * Math.PI * 2 + i * 0.37;
+    const radius = 62 + (i % 4) * 9;
+    cloud.position.set(Math.cos(angle) * radius, 17 + (i % 5) * 3.2, Math.sin(angle) * radius);
+    cloud.scale.setScalar(1.6 + (i % 3) * 0.5);
+    clouds.add(cloud);
+  }
+  group.add(clouds);
+
   const halfW = ARENA.halfW;
   const halfL = ARENA.halfL;
 
@@ -47,7 +106,7 @@ export function buildArena(scene) {
       const x1 = -halfW + col * tileW;
       const z1 = -halfL + row * tileD;
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x0d1d31, roughness: 0.72, metalness: 0.28,
+        color: 0x1c56c9, roughness: 0.45, metalness: 0.25,
         emissive: 0x000000, emissiveIntensity: 0
       });
       const mesh = new THREE.Mesh(tileGeo, mat);
@@ -224,31 +283,7 @@ export function buildArena(scene) {
   );
   group.add(voidGrid);
 
-  // ---------- Estrelas ----------
-  const starCount = 900;
-  const starPos = new Float32Array(starCount * 3);
-  for (let i = 0; i < starCount; i++) {
-    const radius = 70 + Math.random() * 130;
-    const theta = Math.random() * Math.PI * 2;
-    const phi = Math.acos(2 * Math.random() - 1);
-    starPos[i * 3] = Math.sin(phi) * Math.cos(theta) * radius;
-    starPos[i * 3 + 1] = Math.cos(phi) * radius * 0.7 + 10;
-    starPos[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * radius;
-  }
-  const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-  const stars = new THREE.Points(
-    starGeo,
-    new THREE.PointsMaterial({
-      color: 0x9fdcff,
-      size: 0.62,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      fog: false
-    })
-  );
-  group.add(stars);
+  // (Sem estrelas: o céu agora é o gradiente vibrante de estádio acima.)
 
   // ---------- Cidade distante ----------
   const cityMats = [neon(0x2ee6ff, 1.2), neon(0xff2d6f, 1.1), neon(0x7a5bff, 1.15)];
@@ -315,7 +350,7 @@ export function buildArena(scene) {
   podiumGold.position.y = 0.44;
   podiumGold.renderOrder = 3;
   podium.add(podiumDisc, podiumOuter, podiumGold);
-  const spot = new THREE.SpotLight(0xffffff, 110, 30, 0.55, 0.7, 1.8);
+  const spot = new THREE.SpotLight(0xffffff, 70, 30, 0.55, 0.7, 1.8);
   spot.position.set(2.5, 6.5, 5);
   spot.target.position.set(0, 1, 0);
   podium.add(spot);
@@ -323,11 +358,102 @@ export function buildArena(scene) {
   podium.visible = false;
   group.add(podium);
 
+  // ---------- Arquibancadas flutuantes + torcida ----------
+  // Três fileiras em degraus dos dois lados e no fundo, sempre fora dos
+  // limites jogáveis. A torcida é UM InstancedMesh (geometria/material
+  // compartilhados, cor por instância) pulando via updateCrowd no main.js.
+  const standMat = new THREE.MeshStandardMaterial({ color: 0x16294f, roughness: 0.85, metalness: 0.15 });
+  const crowdData = [];
+  for (const sx of [-1, 1]) {
+    for (let tier = 0; tier < 3; tier++) {
+      const topY = 0.9 + tier * 1.15;
+      const cx = sx * (halfW + 4.2 + tier * 2.3);
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(2.3, topY + 5, halfL * 1.72), standMat);
+      slab.position.set(cx, topY - (topY + 5) / 2, 0);
+      group.add(slab);
+      for (let i = 0; i < 26; i++) {
+        crowdData.push({
+          x: cx, y: topY + 0.26, z: -halfL * 0.8 + i * ((halfL * 1.6) / 25),
+          phase: (i * 1.37 + tier * 2.1) % (Math.PI * 2),
+          speed: 4.5 + ((i * 7 + tier * 3) % 5) * 0.5,
+          scale: 0.85 + ((i + tier) % 3) * 0.15
+        });
+      }
+    }
+  }
+  for (let tier = 0; tier < 3; tier++) {
+    const topY = 0.9 + tier * 1.15;
+    const cz = -(halfL + 4.2 + tier * 2.3);
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.72, topY + 5, 2.3), standMat);
+    slab.position.set(0, topY - (topY + 5) / 2, cz);
+    group.add(slab);
+    for (let i = 0; i < 20; i++) {
+      crowdData.push({
+        x: -halfW * 0.8 + i * ((halfW * 1.6) / 19), y: topY + 0.26, z: cz,
+        phase: (i * 1.91 + tier * 1.3) % (Math.PI * 2),
+        speed: 4.5 + ((i * 5 + tier * 2) % 5) * 0.5,
+        scale: 0.85 + ((i + tier) % 3) * 0.15
+      });
+    }
+  }
+  const crowdGeo = new THREE.CapsuleGeometry(0.16, 0.22, 3, 8);
+  const crowdMat = new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.05 });
+  const crowdMesh = new THREE.InstancedMesh(crowdGeo, crowdMat, crowdData.length);
+  const crowdPalette = [0xff5da2, 0xffd166, 0x2ee6ff, 0x52ff4d, 0xff8a3d, 0xb45eff, 0xffffff, 0xff2d6f]
+    .map((c) => new THREE.Color(c));
+  const crowdDummy = new THREE.Object3D();
+  crowdData.forEach((d, i) => {
+    crowdDummy.position.set(d.x, d.y, d.z);
+    crowdDummy.rotation.set(0, 0, 0);
+    crowdDummy.scale.setScalar(d.scale);
+    crowdDummy.updateMatrix();
+    crowdMesh.setMatrixAt(i, crowdDummy.matrix);
+    crowdMesh.setColorAt(i, crowdPalette[i % crowdPalette.length]);
+  });
+  crowdMesh.instanceMatrix.needsUpdate = true;
+  if (crowdMesh.instanceColor) crowdMesh.instanceColor.needsUpdate = true;
+  group.add(crowdMesh);
+
+  function updateCrowd(t) {
+    for (let i = 0; i < crowdData.length; i++) {
+      const d = crowdData[i];
+      crowdDummy.position.set(d.x, d.y + Math.abs(Math.sin(t * d.speed + d.phase)) * 0.17, d.z);
+      crowdDummy.rotation.set(0, Math.sin(t * 2.4 + d.phase) * 0.18, 0);
+      crowdDummy.scale.setScalar(d.scale);
+      crowdDummy.updateMatrix();
+      crowdMesh.setMatrixAt(i, crowdDummy.matrix);
+    }
+    crowdMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // Holofotes de estádio nos cantos: poste + cabeça emissiva virada pro centro
+  // (só visual — a luz de verdade continua sendo hemi/dir + o spot do pódio).
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2a3a5c, roughness: 0.6, metalness: 0.4 });
+  const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(1.8) });
+  const poleGeo = new THREE.CylinderGeometry(0.12, 0.18, 7.5, 8);
+  const lampHeadGeo = new THREE.BoxGeometry(1.7, 0.65, 0.28);
+  const lampFaceGeo = new THREE.BoxGeometry(1.45, 0.45, 0.08);
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(sx * (halfW + 4.5), 3.2, sz * (halfL + 4.5));
+      group.add(pole);
+      const head = new THREE.Group();
+      head.position.set(sx * (halfW + 4.5), 7.2, sz * (halfL + 4.5));
+      head.add(new THREE.Mesh(lampHeadGeo, poleMat));
+      const face = new THREE.Mesh(lampFaceGeo, lampMat);
+      face.position.z = 0.18;
+      head.add(face);
+      head.lookAt(0, 1.2, 0);
+      group.add(head);
+    }
+  }
+
   // ---------- Luzes ----------
-  const hemi = new THREE.HemisphereLight(0x3b6fa8, 0x05070f, 1.15);
+  const hemi = new THREE.HemisphereLight(0x9fd8ff, 0x2a3a6e, 1.55);
   scene.add(hemi);
 
-  const dir = new THREE.DirectionalLight(0xbfe6ff, 2.1);
+  const dir = new THREE.DirectionalLight(0xffe3b3, 2.7);
   dir.position.set(11, 26, 14);
   dir.castShadow = true;
   dir.shadow.mapSize.set(1024, 1024);
@@ -355,6 +481,6 @@ export function buildArena(scene) {
   return {
     group, platform, hemi, dir, pink, cyan, gridMat, fenceMat, fenceCoreMat,
     podium, podiumMats: [podiumOuterMat, podiumGoldMat, podiumDiscMat],
-    tiles, tileAt, resetTiles
+    tiles, tileAt, resetTiles, clouds, updateCrowd
   };
 }
