@@ -843,11 +843,32 @@ export function syncShadow(bean, height) {
 // texto desenhado em canvas, pílula escura com borda neon. main.js anexa ao
 // grupo do bean e remove quando o slot volta a ser bot — cada tag é dona da
 // própria textura/material, descartados junto com ela.
-export function createNameTag(text) {
+export function createNameTag(text, variant = 'human') {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 72;
   const ctx = canvas.getContext('2d');
+
+  // Variante bot (solo): só texto branco com contorno escuro, sem caixa —
+  // menor e mais leve que a pílula dourada/ciano dos humanos online.
+  if (variant === 'bot') {
+    ctx.font = '700 42px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = 'rgba(8, 12, 22, 0.9)';
+    ctx.strokeText(text, 128, 38);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, 128, 38);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.05, 0.28, 1);
+    sprite.renderOrder = 20;
+    sprite.position.y = 1.9;
+    return sprite;
+  }
 
   const r = 30;
   ctx.beginPath();

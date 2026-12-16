@@ -27,9 +27,9 @@ export function buildArena(scene) {
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        top: { value: new THREE.Color(0x2fb4ff) },
-        mid: { value: new THREE.Color(0x7b5cff) },
-        bot: { value: new THREE.Color(0xff5da2) }
+        top: { value: new THREE.Color(0x070514) },
+        mid: { value: new THREE.Color(0x0d0822) },
+        bot: { value: new THREE.Color(0x140a2b) }
       },
       vertexShader: `
         varying vec3 vPos;
@@ -60,7 +60,8 @@ export function buildArena(scene) {
   const cloudMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, roughness: 1, flatShading: true, emissive: 0xbdd3ff, emissiveIntensity: 0.6
   });
-  for (let i = 0; i < 10; i++) {
+  // Nuvens do estádio desligadas nesta direção de arte: o céu é espacial.
+  for (let i = 0; i < 0; i++) {
     const cloud = new THREE.Group();
     const puffs = 3 + (i % 3);
     for (let j = 0; j < puffs; j++) {
@@ -283,7 +284,58 @@ export function buildArena(scene) {
   );
   group.add(voidGrid);
 
-  // (Sem estrelas: o céu agora é o gradiente vibrante de estádio acima.)
+  // ---------- Estrelas do céu espacial ----------
+  const starCount = 900;
+  const starPos = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const radius = 70 + Math.random() * 130;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    starPos[i * 3] = Math.sin(phi) * Math.cos(theta) * radius;
+    starPos[i * 3 + 1] = Math.cos(phi) * radius * 0.7 + 10;
+    starPos[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * radius;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  const stars = new THREE.Points(
+    starGeo,
+    new THREE.PointsMaterial({
+      color: 0x9fdcff, size: 0.62, transparent: true, opacity: 0.85, depthWrite: false, fog: false
+    })
+  );
+  group.add(stars);
+
+  // ---------- Feixes de laser cruzados no céu ----------
+  // Barras finas aditivas verdes/ciano atravessando o espaço acima da arena;
+  // o main.js oscila o ângulo de cada uma via updateSkyLasers(t).
+  const skyLasers = new THREE.Group();
+  const beamGeo = new THREE.BoxGeometry(1, 1, 1);
+  const beamMats = [0x52ff4d, 0x2ee6ff].map(
+    (c) => new THREE.MeshBasicMaterial({
+      color: new THREE.Color(c).multiplyScalar(1.5),
+      transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+    })
+  );
+  const skyBeams = [];
+  for (let i = 0; i < 6; i++) {
+    const beam = new THREE.Mesh(beamGeo, beamMats[i % 2]);
+    beam.scale.set(90 + (i % 3) * 25, 0.16, 0.16);
+    beam.position.set(((i % 3) - 1) * 12, 11 + i * 1.7, -14 - i * 4);
+    beam.rotation.z = (i % 2 === 0 ? 1 : -1) * (0.42 + (i % 3) * 0.12);
+    beam.rotation.y = ((i % 3) - 1) * 0.22;
+    beam.userData.baseZ = beam.rotation.z;
+    beam.userData.phase = i * 1.37;
+    beam.renderOrder = 1;
+    skyBeams.push(beam);
+    skyLasers.add(beam);
+  }
+  group.add(skyLasers);
+
+  function updateSkyLasers(t) {
+    for (const beam of skyBeams) {
+      beam.rotation.z = beam.userData.baseZ + Math.sin(t * 0.45 + beam.userData.phase) * 0.07;
+    }
+  }
 
   // ---------- Cidade distante ----------
   const cityMats = [neon(0x2ee6ff, 1.2), neon(0xff2d6f, 1.1), neon(0x7a5bff, 1.15)];
@@ -367,7 +419,7 @@ export function buildArena(scene) {
   for (const sx of [-1, 1]) {
     for (let tier = 0; tier < 3; tier++) {
       const topY = 0.9 + tier * 1.15;
-      const cx = sx * (halfW + 4.2 + tier * 2.3);
+      const cx = sx * (halfW + 11 + tier * 2.6);
       const slab = new THREE.Mesh(new THREE.BoxGeometry(2.3, topY + 5, halfL * 1.72), standMat);
       slab.position.set(cx, topY - (topY + 5) / 2, 0);
       group.add(slab);
@@ -383,7 +435,7 @@ export function buildArena(scene) {
   }
   for (let tier = 0; tier < 3; tier++) {
     const topY = 0.9 + tier * 1.15;
-    const cz = -(halfL + 4.2 + tier * 2.3);
+    const cz = -(halfL + 11 + tier * 2.6);
     const slab = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.72, topY + 5, 2.3), standMat);
     slab.position.set(0, topY - (topY + 5) / 2, cz);
     group.add(slab);
@@ -436,10 +488,10 @@ export function buildArena(scene) {
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const pole = new THREE.Mesh(poleGeo, poleMat);
-      pole.position.set(sx * (halfW + 4.5), 3.2, sz * (halfL + 4.5));
+      pole.position.set(sx * (halfW + 11), 3.2, sz * (halfL + 11));
       group.add(pole);
       const head = new THREE.Group();
-      head.position.set(sx * (halfW + 4.5), 7.2, sz * (halfL + 4.5));
+      head.position.set(sx * (halfW + 11), 7.2, sz * (halfL + 11));
       head.add(new THREE.Mesh(lampHeadGeo, poleMat));
       const face = new THREE.Mesh(lampFaceGeo, lampMat);
       face.position.z = 0.18;
@@ -481,6 +533,6 @@ export function buildArena(scene) {
   return {
     group, platform, hemi, dir, pink, cyan, gridMat, fenceMat, fenceCoreMat,
     podium, podiumMats: [podiumOuterMat, podiumGoldMat, podiumDiscMat],
-    tiles, tileAt, resetTiles, clouds, updateCrowd
+    tiles, tileAt, resetTiles, clouds, updateCrowd, skyLasers, updateSkyLasers
   };
 }

@@ -311,6 +311,61 @@ function createHazardTexture() {
 
 const hazardTex = createHazardTexture();
 
+// Textura de bloco empilhado: moldura chanfrada escura nas 4 bordas com luz
+// em cima/esquerda, sombra embaixo/direita e brilho sutil no centro. Quase
+// branca de propósito — a cor final vem do material sólido multiplicado.
+function createBlockTileTexture() {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+
+  g.fillStyle = '#eef3fb';
+  g.fillRect(0, 0, size, size);
+  const grad = g.createRadialGradient(64, 56, 8, 64, 64, 96);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+  grad.addColorStop(1, 'rgba(158, 176, 205, 0.95)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+
+  // Chanfro: aresta clara em cima/esquerda, sombra embaixo/direita.
+  g.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+  g.lineWidth = 6;
+  g.beginPath();
+  g.moveTo(6, size - 6);
+  g.lineTo(6, 6);
+  g.lineTo(size - 6, 6);
+  g.stroke();
+  g.strokeStyle = 'rgba(44, 60, 92, 0.95)';
+  g.beginPath();
+  g.moveTo(size - 6, 6);
+  g.lineTo(size - 6, size - 6);
+  g.lineTo(6, size - 6);
+  g.stroke();
+
+  g.strokeStyle = 'rgba(20, 28, 44, 0.9)';
+  g.lineWidth = 5;
+  g.strokeRect(2.5, 2.5, size - 5, size - 5);
+
+  g.fillStyle = 'rgba(20, 28, 44, 0.85)';
+  for (const [bx, by] of [[11, 11], [size - 11, 11], [11, size - 11], [size - 11, size - 11]]) {
+    g.beginPath();
+    g.arc(bx, by, 2.6, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+const blockTileTex = createBlockTileTexture();
+
 // Paleta vibrante dos blocos sólidos (low, tall, holeBottom, holeTop): uma
 // parede inteira sorteia uma destas 4 cores. Materiais e arestas nascem uma
 // única vez no módulo e são compartilhados por todas as paredes. O amarelo/ouro
@@ -321,6 +376,7 @@ const WALL_SOLID_EDGE_COLORS = [0x9ff8ff, 0xd9a6ff, 0xc4ffb8, 0xffb3d4];
 const WALL_SOLID_MATS = WALL_SOLID_COLORS.map(
   (color) =>
     new THREE.MeshStandardMaterial({
+      map: blockTileTex,
       color,
       emissive: color,
       emissiveIntensity: 0.26,
@@ -617,6 +673,13 @@ function placeCharacter(ch, x, z) {
   ch.bean.shadow.visible = true;
   ch.bean.shadow.position.set(x, 0.02, z);
 }
+
+const BOT_NAMES = [
+  'Chunky Lamb', 'SparkzBloss', 'Orange Moose', 'LemonPop', 'NinjaBean',
+  'TurboFox', 'PixelKing', 'BouncyBee', 'Captain Wobble', 'SneakyPanda',
+  'BloopTrooper', 'MangoMoose', 'DiscoDonkey', 'WaffleWizard', 'TurboTurtle',
+  'CosmicCoyote', 'PicklePete', 'JellyJam', 'RocketRaccoon', 'SugarGlider'
+];
 
 const player = createCharacter(true, 0x74dcff, 0);
 const bots = [];
@@ -2347,30 +2410,40 @@ function clearNameTag(ch) {
   }
   ch.netTag = null;
   ch.netTagText = null;
+  ch.netTagVariant = null;
 }
 
 function clearAllNameTags() {
   for (const ch of characters) clearNameTag(ch);
 }
 
-function setNameTag(ch, text) {
+function setNameTag(ch, text, variant = 'human') {
   if (!ch || !ch.bean) return;
   if (text == null) {
     clearNameTag(ch);
     return;
   }
-  if (ch.netTag && ch.netTagText === text) return;
+  if (ch.netTag && ch.netTagText === text && ch.netTagVariant === variant) return;
   clearNameTag(ch);
-  const sprite = createNameTag(text);
+  const sprite = createNameTag(text, variant);
   ch.bean.group.add(sprite);
   ch.netTag = sprite;
   ch.netTagText = text;
+  ch.netTagVariant = variant;
 }
 
 function syncNameTags() {
   const inMatch = state.mode === 'playing' || state.mode === 'dying';
-  if (net.role === 'offline' || !inMatch) {
+  if (!inMatch) {
     clearAllNameTags();
+    return;
+  }
+  if (net.role === 'offline') {
+    // Solo: apelidos leves nos bots; o jogador local não ganha tag.
+    clearNameTag(player);
+    for (let bi = 0; bi < bots.length; bi++) {
+      setNameTag(bots[bi], BOT_NAMES[bi % BOT_NAMES.length], 'bot');
+    }
     return;
   }
   if (net.role === 'host') {
@@ -2928,6 +3001,7 @@ function onNetDisconnect() {
 function netTick(dt) {
   syncLeaveMatchBtn();
   syncEmoteBar();
+  syncNameTags();
   if (net.role === 'offline') return;
   syncNameTags();
   updateSpectateBar();
@@ -3942,6 +4016,7 @@ function updateVisuals(dt) {
   // Palco vivo: nuvens derivando e torcida pulando no ritmo (visual apenas).
   if (arenaRefs.clouds) arenaRefs.clouds.rotation.y += dt * 0.006;
   if (arenaRefs.updateCrowd) arenaRefs.updateCrowd(visualTime);
+  if (arenaRefs.updateSkyLasers) arenaRefs.updateSkyLasers(visualTime);
 
   for (const ch of characters) {
     const bean = ch.bean;
@@ -4039,8 +4114,8 @@ function updateCamera(dt) {
     if (arenaRefs.podium) arenaRefs.podium.visible = false;
     const spectated = state.spectating ? spectateChar(state.spectateSlot) : null;
     const p = spectated && spectated.alive ? spectated.pos : player.pos;
-    camDesired.set(p.x * 0.55, 6.4 + Math.max(-1, p.y) * 0.28, p.z + 9.8);
-    camTarget.set(p.x * 0.72, 1.2 + Math.max(0, p.y) * 0.4, p.z - 5.5);
+    camDesired.set(p.x * 0.65, 4.1 + Math.max(-0.5, p.y) * 0.35, p.z + 6.2);
+    camTarget.set(p.x * 0.8, 1.35 + Math.max(0, p.y) * 0.4, p.z - 6.5);
   }
 
   const shake = state.shake * state.shake * motionScale();
