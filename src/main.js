@@ -311,77 +311,21 @@ function createHazardTexture() {
 
 const hazardTex = createHazardTexture();
 
-// Textura de bloco empilhado: moldura chanfrada escura nas 4 bordas com luz
-// em cima/esquerda, sombra embaixo/direita e brilho sutil no centro. Quase
-// branca de propósito — a cor final vem do material sólido multiplicado.
-function createBlockTileTexture() {
-  const size = 128;
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const g = c.getContext('2d');
-
-  g.fillStyle = '#eef3fb';
-  g.fillRect(0, 0, size, size);
-  const grad = g.createRadialGradient(64, 56, 8, 64, 64, 96);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-  grad.addColorStop(1, 'rgba(158, 176, 205, 0.95)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, size, size);
-
-  // Chanfro: aresta clara em cima/esquerda, sombra embaixo/direita.
-  g.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-  g.lineWidth = 6;
-  g.beginPath();
-  g.moveTo(6, size - 6);
-  g.lineTo(6, 6);
-  g.lineTo(size - 6, 6);
-  g.stroke();
-  g.strokeStyle = 'rgba(44, 60, 92, 0.95)';
-  g.beginPath();
-  g.moveTo(size - 6, 6);
-  g.lineTo(size - 6, size - 6);
-  g.lineTo(6, size - 6);
-  g.stroke();
-
-  g.strokeStyle = 'rgba(20, 28, 44, 0.9)';
-  g.lineWidth = 5;
-  g.strokeRect(2.5, 2.5, size - 5, size - 5);
-
-  g.fillStyle = 'rgba(20, 28, 44, 0.85)';
-  for (const [bx, by] of [[11, 11], [size - 11, 11], [11, size - 11], [size - 11, size - 11]]) {
-    g.beginPath();
-    g.arc(bx, by, 2.6, 0, Math.PI * 2);
-    g.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(2, 2);
-  tex.anisotropy = 4;
-  return tex;
-}
-
-const blockTileTex = createBlockTileTexture();
-
 // Paleta vibrante dos blocos sólidos (low, tall, holeBottom, holeTop): uma
 // parede inteira sorteia uma destas 4 cores. Materiais e arestas nascem uma
-// única vez no módulo e são compartilhados por todas as paredes. O amarelo/ouro
-// fica reservado ao bloco quebrável (WALL_MAT.break): aqui o segundo tom é roxo
-// neon, que casa com a grade da arena.
+// única vez no módulo e são compartilhados por todas as paredes. Acabamento
+// liso: sem textura, cor cheia e emissivo neon para o bloco ler limpo mesmo à
+// distância. O amarelo/ouro fica reservado ao bloco quebrável (WALL_MAT.break).
 const WALL_SOLID_COLORS = [0x2ee6ff, 0x9d4edd, 0x52ff4d, 0xff3385];
 const WALL_SOLID_EDGE_COLORS = [0x9ff8ff, 0xd9a6ff, 0xc4ffb8, 0xffb3d4];
 const WALL_SOLID_MATS = WALL_SOLID_COLORS.map(
   (color) =>
     new THREE.MeshStandardMaterial({
-      map: blockTileTex,
       color,
       emissive: color,
-      emissiveIntensity: 0.26,
-      roughness: 0.28,
-      metalness: 0.15
+      emissiveIntensity: 0.44,
+      roughness: 0.32,
+      metalness: 0.16
     })
 );
 
@@ -1642,12 +1586,9 @@ function simulateCharacter(ch, h, intent) {
 
   if (carried > 0) ch.pos.z += carried * h;
 
-  // Plataforma: só há chão dentro dos limites — e o painel sob os pés
-  // precisa estar solid/warning; falling/gone é buraco de verdade (killY).
-  const floorTile = arenaRefs.tileAt ? arenaRefs.tileAt(ch.pos.x, ch.pos.z) : null;
-  const hasFloor =
-    !floorTile || floorTile.state === 'solid' || floorTile.state === 'warning';
-  if (hasFloor && Math.abs(ch.pos.x) <= ARENA.halfW && Math.abs(ch.pos.z) <= ARENA.halfL) {
+  // Plataforma: chão sempre sólido dentro dos limites (Block Dash clássico,
+  // sem painéis que caem). Fora de ARENA.halfW/halfL é vazio de verdade (killY).
+  if (Math.abs(ch.pos.x) <= ARENA.halfW && Math.abs(ch.pos.z) <= ARENA.halfL) {
     if (ch.pos.y <= 0) {
       ch.pos.y = 0;
       if (ch.vel.y < 0) ch.vel.y = 0;
@@ -2019,7 +1960,6 @@ function findSafeX(px, pz, r, bot) {
 
   for (let x = -ARENA.halfW + 0.75; x <= ARENA.halfW - 0.75; x += 0.55) {
     let blocked = false;
-    let tilePenalty = 0;
     for (const wall of walls) {
       const wz = wall.group.position.z;
       if (wz > pz + 2.5 || wz < pz - 8) continue;
@@ -2057,16 +1997,9 @@ function findSafeX(px, pz, r, bot) {
       }
       if (blocked) break;
     }
-    // Painéis desmoronando à frente: buraco bloqueia a faixa; warning apenas
-    // encarece a faixa no score (o pulo de fuga é do decideBot).
-    if (!blocked && arenaRefs.tileAt) {
-      const ahead = arenaRefs.tileAt(x, pz - 2.2);
-      if (ahead && (ahead.state === 'gone' || ahead.state === 'falling')) blocked = true;
-      else if (ahead && ahead.state === 'warning') tilePenalty = 2.5;
-    }
     if (blocked) continue;
 
-    const score = Math.abs(x - px) + Math.abs(x - bot.preferredX) * 0.22 + tilePenalty;
+    const score = Math.abs(x - px) + Math.abs(x - bot.preferredX) * 0.22;
     if (score < bestScore) {
       bestScore = score;
       bestX = x;
@@ -2159,19 +2092,6 @@ function decideBot(bot, dec) {
   }
 
   dec.mx = Math.max(-1, Math.min(1, (safeX - px) * 1.8));
-
-  // Chão desmoronando sob os pés ou buraco logo à frente: pula para sair —
-  // bots fracos às vezes não reagem a tempo (erro natural de perícia).
-  if (bot.grounded && arenaRefs.tileAt && Math.random() < 0.35 + bot.skill * 0.6) {
-    const underTile = arenaRefs.tileAt(px, pz);
-    const aheadTile = arenaRefs.tileAt(px, pz - 2.2);
-    if (
-      (underTile && underTile.state === 'warning') ||
-      (aheadTile && (aheadTile.state === 'gone' || aheadTile.state === 'falling'))
-    ) {
-      dec.jump = true;
-    }
-  }
 
   if (!threat) return;
 
@@ -2793,93 +2713,9 @@ function onAgainClick() {
   startGame();
 }
 
-// ── Chão que desmorona (painéis dinâmicos da arena) ──
-// Ciclo por painel: solid → warning (1,6s piscando) → falling (0,8s) → gone
-// (até completar 4,5s de queda) → rising (0,9s) → solid. Os sorteios usam um
-// PRNG dedicado semeado da semente da partida — stream SEPARADO do de spawns
-// para o consumo não dessincronizar entre host e clientes.
-let tileTimer = 3.8;
-let tileRng = null;
-const TILE_WARNING_T = 1.6;
-const TILE_FALL_T = 0.8;
-const TILE_FALLEN_T = 4.5;
-const TILE_RISE_T = 0.9;
 
-function tileInterval() {
-  return Math.max(2.4, 3.8 - Math.max(0, state.wave - 3) * 0.12);
-}
-
-function triggerTileCycle() {
-  const tiles = arenaRefs.tiles;
-  if (!tiles || !tiles.length) return;
-  const rng = tileRng || Math.random;
-  let active = 0;
-  for (const t of tiles) if (t.state !== 'solid') active++;
-  let want = 2 + Math.floor(rng() * 3);
-  want = Math.min(want, Math.max(0, Math.floor(tiles.length * 0.3) - active));
-  let guard = 0;
-  while (want > 0 && guard++ < 40) {
-    const t = tiles[Math.floor(rng() * tiles.length)];
-    if (t.state !== 'solid') continue;
-    t.state = 'warning';
-    t.timer = 0;
-    want--;
-  }
-}
-
-function updateTiles(h) {
-  const tiles = arenaRefs.tiles;
-  if (!tiles) return;
-  for (let i = 0; i < tiles.length; i++) {
-    const t = tiles[i];
-    if (t.state === 'solid') continue;
-    t.timer += h;
-    if (t.state === 'warning') {
-      t.mat.emissive.setHex(0xff4400);
-      t.mat.emissiveIntensity = 0.55 + Math.sin(state.time * 16 + i) * 0.45;
-      t.mesh.position.y = t.baseY + Math.sin(state.time * 38 + i * 1.7) * 0.04;
-      if (t.timer >= TILE_WARNING_T) {
-        t.state = 'falling';
-        t.timer = 0;
-        fx.burst(_tmpVec.set(t.cx, 0.15, t.cz), 0xff9d2e, 12, {
-          speed: 4, up: 3, life: 0.5, size: 0.12, glow: true
-        });
-      }
-    } else if (t.state === 'falling') {
-      const p = Math.min(1, t.timer / TILE_FALL_T);
-      t.mesh.position.y = t.baseY - 2.4 * p * p;
-      t.mesh.rotation.x = p * 0.4 * t.tiltDir;
-      t.mat.emissiveIntensity = Math.max(0, 0.8 - p);
-      if (t.timer >= TILE_FALL_T) {
-        t.state = 'gone';
-        t.timer = 0;
-        t.mesh.visible = false;
-      }
-    } else if (t.state === 'gone') {
-      if (t.timer >= TILE_FALLEN_T - TILE_FALL_T) {
-        t.state = 'rising';
-        t.timer = 0;
-        t.mesh.visible = true;
-        t.mesh.position.y = t.baseY - 2.4;
-        t.mesh.rotation.x = 0.4 * t.tiltDir;
-      }
-    } else if (t.state === 'rising') {
-      const p = Math.min(1, t.timer / TILE_RISE_T);
-      const ease = 1 - (1 - p) * (1 - p);
-      t.mesh.position.y = t.baseY - 2.4 * (1 - ease);
-      t.mesh.rotation.x = 0.4 * t.tiltDir * (1 - ease);
-      t.mat.emissive.setHex(0x2ee6ff);
-      t.mat.emissiveIntensity = (1 - p) * 0.9;
-      if (t.timer >= TILE_RISE_T) {
-        t.state = 'solid';
-        t.timer = 0;
-        t.mesh.position.y = t.baseY;
-        t.mesh.rotation.x = 0;
-        t.mat.emissiveIntensity = 0;
-      }
-    }
-  }
-}
+// Chão da arena: 100% sólido e nivelado durante toda a partida (sem painéis
+// que caem — o piso é sempre presente dentro de ARENA.halfW/halfL).
 
 function stepBot(bot, index, h) {
   if (!bot.alive) {
@@ -3021,7 +2857,6 @@ function startOnlineMatch() {
   if (net.role !== 'host') return;
   const seed = (Math.random() * 0xffffffff) >>> 0;
   hostRng = createSeededRng(seed);
-  tileRng = createSeededRng((seed ^ 0x9e3779b9) >>> 0);
   beginOnlineMatch();
   netBroadcast({ type: 'start', seed, humans: netHumanSlots(), scores: Object.fromEntries(roomScores) });
 }
@@ -3029,7 +2864,6 @@ function startOnlineMatch() {
 function onNetStart(msg) {
   if (net.role !== 'client') return;
   clientRng = createSeededRng(msg.seed >>> 0);
-  tileRng = createSeededRng((msg.seed ^ 0x9e3779b9) >>> 0);
   clientHumanSlots.clear();
   if (Array.isArray(msg.humans)) {
     for (const slot of msg.humans) clientHumanSlots.add(slot);
@@ -3188,17 +3022,37 @@ const keys = new Set();
 const touch = { mx: 0, mz: 0, active: false };
 
 // Órbita livre da câmera ao redor do personagem. yaw/pitch em radianos;
-// pitch 0.42 + yaw 0 é o enquadramento clássico atrás do bean.
-const camOrbit = { yaw: 0, pitch: 0.42, dragging: false, pointerId: null, lastX: 0, lastY: 0 };
+// pitch 0.58 + yaw 0 é o enquadramento panorâmico atrás do bean.
+const camOrbit = {
+  yaw: 0,
+  pitch: 0.58,
+  dragging: false,
+  pointerId: null,
+  lastX: 0,
+  lastY: 0,
+  // Posição normalizada do cursor (-1..1) para o giro livre sem botão.
+  cursorX: 0,
+  cursorY: 0,
+  cursorInside: false,
+  locked: false
+};
 const CAM_ORBIT = {
-  dist: 7.2,
-  pitchHome: 0.42,
-  pitchMin: 0.15,
+  dist: 11.6,
+  pitchHome: 0.58,
+  pitchMin: 0.25,
   pitchMax: 1.15,
   yawSpeed: 2.1,
   keySens: 0.0065,
   touchSens: 0.0075,
-  pitchKey: 0.004
+  pitchKey: 0.004,
+  // Pointer Lock: delta cru do mouse, sem aceleração.
+  mouseSens: 0.0026,
+  mousePitchSens: 0.0022,
+  // Fallback sem lock: velocidade angular proporcional ao cursor fora do
+  // centro. A deadzone central impede a câmera de girar com o mouse parado.
+  cursorDeadzone: 0.16,
+  cursorYawSpeed: 2.4,
+  cursorPitchSpeed: 1.3
 };
 
 // Preenchido pelo setupTouchControls quando o joystick existe no DOM. O pause
@@ -3399,11 +3253,14 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (code === 'Escape' || code === 'KeyP') {
+    // Solta o Pointer Lock junto com a pausa: o cursor volta ao menu/janela.
+    exitPointerLock();
     togglePause();
     return;
   }
   if (code === 'KeyC') {
     camOrbit.yaw = 0;
+    camOrbit.pitch = CAM_ORBIT.pitchHome;
     return;
   }
   if (code === 'KeyR') {
@@ -3477,8 +3334,11 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 // ───────────────────────────── Câmera orbital ─────────────────────────────
-// PC: botão direito arrasta. Mobile: dedo na metade direita do canvas, longe
-// do joystick (metade esquerda) e dos botões, que capturam o próprio toque.
+// PC: giro livre — o mouse gira a câmera durante a partida sem segurar botão.
+// Com Pointer Lock o delta vem de movementX/Y; sem lock a câmera gira pela
+// posição do cursor fora da deadzone central, o que mantém o mouse parado no
+// meio sem girar sozinho. Mobile: dedo na metade direita do canvas, longe do
+// joystick (metade esquerda) e dos botões, que capturam o próprio toque.
 const camOrbitEl = canvas;
 camOrbitEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -3494,17 +3354,42 @@ function endCamOrbitDrag() {
   camOrbit.pointerId = null;
 }
 
-function applyCamOrbitDelta(dx, dy, sens) {
-  camOrbit.yaw -= dx * sens;
-  camOrbit.pitch = Math.max(CAM_ORBIT.pitchMin, Math.min(CAM_ORBIT.pitchMax, camOrbit.pitch + dy * sens * 0.72));
+function clampPitch(value) {
+  return Math.max(CAM_ORBIT.pitchMin, Math.min(CAM_ORBIT.pitchMax, value));
 }
 
+function applyCamOrbitDelta(dx, dy, sens, pitchSens = sens * 0.72) {
+  camOrbit.yaw -= dx * sens;
+  camOrbit.pitch = clampPitch(camOrbit.pitch + dy * pitchSens);
+}
+
+function exitPointerLock() {
+  if (document.pointerLockElement === camOrbitEl) {
+    try {
+      document.exitPointerLock();
+    } catch {
+      /* navegador já liberou o cursor */
+    }
+  }
+}
+
+// Clique esquerdo na partida: dash (atalho de mouse) e Pointer Lock opcional.
+// Se o navegador recusar o lock, o giro livre por posição do cursor assume.
 camOrbitEl.addEventListener('pointerdown', (e) => {
-  if (state.mode !== 'playing' || camOrbit.dragging) return;
-  const mouseRight = e.pointerType === 'mouse' && e.button === 2;
-  const touchRightHalf =
-    e.pointerType !== 'mouse' && e.clientX >= window.innerWidth * 0.5;
-  if (!mouseRight && !touchRightHalf) return;
+  if (state.mode !== 'playing') return;
+  if (e.pointerType === 'mouse' && e.button === 0) {
+    if (document.pointerLockElement !== camOrbitEl && typeof camOrbitEl.requestPointerLock === 'function') {
+      try {
+        const pending = camOrbitEl.requestPointerLock();
+        if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+      } catch {
+        /* sem Pointer Lock: o cursor livre continua girando a câmera */
+      }
+    }
+    return;
+  }
+  const touchRightHalf = e.pointerType !== 'mouse' && e.clientX >= window.innerWidth * 0.5;
+  if (!touchRightHalf || camOrbit.dragging) return;
   camOrbit.dragging = true;
   camOrbit.pointerId = e.pointerId;
   camOrbit.lastX = e.clientX;
@@ -3517,13 +3402,53 @@ camOrbitEl.addEventListener('pointerdown', (e) => {
   e.preventDefault();
 });
 
+document.addEventListener('pointerlockchange', () => {
+  camOrbit.locked = document.pointerLockElement === camOrbitEl;
+  if (camOrbit.locked) camOrbit.cursorInside = false;
+});
+
+// Giro livre no PC. Com lock, cada movimento aplica delta na hora; sem lock,
+// só guarda a posição normalizada — a velocidade angular é integrada no
+// updateCamera para não depender da taxa de eventos do mouse.
+window.addEventListener('mousemove', (e) => {
+  if (state.mode !== 'playing') return;
+  if (camOrbit.locked) {
+    applyCamOrbitDelta(e.movementX || 0, e.movementY || 0, CAM_ORBIT.mouseSens, CAM_ORBIT.mousePitchSens);
+    return;
+  }
+  camOrbit.cursorX = (e.clientX / window.innerWidth) * 2 - 1;
+  camOrbit.cursorY = (e.clientY / window.innerHeight) * 2 - 1;
+  camOrbit.cursorInside =
+    e.clientX >= 0 && e.clientX <= window.innerWidth && e.clientY >= 0 && e.clientY <= window.innerHeight;
+});
+
+document.addEventListener('mouseleave', () => {
+  camOrbit.cursorInside = false;
+});
+
+// Fallback sem lock: cursor fora do centro vira velocidade angular. A rampa
+// (|v| - deadzone) / (1 - deadzone) evita salto ao cruzar a borda da deadzone.
+function updateFreeLook(dt) {
+  if (state.mode !== 'playing' || camOrbit.locked || camOrbit.dragging || !camOrbit.cursorInside) return;
+  const dz = CAM_ORBIT.cursorDeadzone;
+  const ramp = (v) => {
+    const mag = Math.max(0, Math.min(1, (Math.abs(v) - dz) / (1 - dz)));
+    return mag * Math.sign(v);
+  };
+  const ax = ramp(camOrbit.cursorX);
+  const ay = ramp(camOrbit.cursorY);
+  if (ax !== 0) camOrbit.yaw -= ax * CAM_ORBIT.cursorYawSpeed * dt;
+  if (ay !== 0) camOrbit.pitch = clampPitch(camOrbit.pitch + ay * CAM_ORBIT.cursorPitchSpeed * dt);
+}
+
+// Arrasto touch na metade direita: delta direto, como antes.
 camOrbitEl.addEventListener('pointermove', (e) => {
   if (!camOrbit.dragging || e.pointerId !== camOrbit.pointerId) return;
   const dx = e.clientX - camOrbit.lastX;
   const dy = e.clientY - camOrbit.lastY;
   camOrbit.lastX = e.clientX;
   camOrbit.lastY = e.clientY;
-  applyCamOrbitDelta(dx, dy, e.pointerType === 'mouse' ? CAM_ORBIT.keySens : CAM_ORBIT.touchSens);
+  applyCamOrbitDelta(dx, dy, CAM_ORBIT.touchSens);
 });
 
 for (const endType of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -3694,8 +3619,6 @@ function resetGame() {
   camOrbit.yaw = 0;
   camOrbit.pitch = CAM_ORBIT.pitchHome;
   endCamOrbitDrag();
-  tileTimer = 3.8;
-  if (arenaRefs.resetTiles) arenaRefs.resetTiles();
   state.shake = 0;
   state.fovKick = 0;
   state.deaths.length = 0;
@@ -3786,9 +3709,6 @@ function resetDemo() {
   for (const wall of walls) disposeWall(wall);
   walls.length = 0;
   fx.clear();
-  // Menu sempre com o chão inteiro: ciclo de painéis só roda em partida.
-  tileTimer = 3.8;
-  if (arenaRefs.resetTiles) arenaRefs.resetTiles();
 
   demo.timer = DEMO.firstDelay;
   demo.spawnIndex = 0;
@@ -4088,9 +4008,6 @@ function fixedUpdate(h) {
   const running = state.mode === 'playing' || state.mode === 'dying';
   if (!running) return;
 
-  // Painéis avançam em playing e dying (a morte curta não congela o chão).
-  updateTiles(h);
-
   if (state.mode === 'playing') {
     state.time += h;
 
@@ -4108,16 +4025,6 @@ function fixedUpdate(h) {
     state.spawnTimer -= h;
     // Cliente não tem spawner local: parede só nasce do evento spawn do host.
     if (state.spawnTimer <= 0 && net.role !== 'client') spawnPattern();
-
-    // Chão que desmorona a partir da onda 3: ciclo temporizado, sorteio pelo
-    // PRNG dedicado (idêntico nos clientes assemblados na mesma semente).
-    if (state.wave >= 3) {
-      tileTimer -= h;
-      if (tileTimer <= 0) {
-        triggerTileCycle();
-        tileTimer = tileInterval();
-      }
-    }
 
     updateMovingBoxes();
 
@@ -4274,27 +4181,26 @@ function updateCamera(dt) {
     const spectated = state.spectating ? spectateChar(state.spectateSlot) : null;
     const p = spectated && spectated.alive ? spectated.pos : player.pos;
 
-    // Órbita esférica em torno de um pivô elevado: com yaw=0 e pitch=0.42 o
-    // resultado cai no mesmo enquadramento clássico atrás do bean
-    // (câmera em x*0.65, y 4.1, z+6.2; olhando para z-6.5).
+    // Giro livre do mouse sem botão (fallback por posição do cursor).
+    updateFreeLook(dt);
+
+    // Órbita esférica afastada em torno do bean: raio 11,6 m. Centralizada
+    // (yaw 0 / pitch 0.58) dá exatamente a panorâmica original — câmera a
+    // 9,7 m atrás (z + 9.8) e 6,4 m de altura, olhando o corredor à frente.
     const cosP = Math.cos(camOrbit.pitch);
     const sinP = Math.sin(camOrbit.pitch);
-    // Compensa a diferença entre 7.2*cos(0.42) e os 6.2 m do enquadramento
-    // clássico: o pivô fica 0.37 m à frente do bean, girado junto com o yaw,
-    // então yaw 0 / pitch 0.42 reproduz a câmera original exata.
-    const zComp = CAM_ORBIT.dist * Math.cos(CAM_ORBIT.pitchHome) - 6.2;
-    const centerX = p.x * 0.65 - Math.sin(camOrbit.yaw) * zComp;
-    const centerY = 4.1 + Math.max(-0.5, p.y) * 0.35 - CAM_ORBIT.dist * Math.sin(CAM_ORBIT.pitchHome);
-    const centerZ = p.z - Math.cos(camOrbit.yaw) * zComp;
+    const anchorX = p.x * 0.65;
+    const anchorY = Math.max(0, p.y) * 0.35;
+    const anchorZ = p.z;
     camDesired.set(
-      centerX + Math.sin(camOrbit.yaw) * cosP * CAM_ORBIT.dist,
-      centerY + sinP * CAM_ORBIT.dist,
-      centerZ + Math.cos(camOrbit.yaw) * cosP * CAM_ORBIT.dist
+      anchorX + Math.sin(camOrbit.yaw) * cosP * CAM_ORBIT.dist,
+      anchorY + sinP * CAM_ORBIT.dist,
+      anchorZ + Math.cos(camOrbit.yaw) * cosP * CAM_ORBIT.dist
     );
     camTarget.set(
-      p.x * 0.8 - Math.sin(camOrbit.yaw) * 6.5,
+      p.x * 0.8 - Math.sin(camOrbit.yaw) * 3.4,
       1.35 + Math.max(0, p.y) * 0.4,
-      p.z - Math.cos(camOrbit.yaw) * 6.5
+      p.z - Math.cos(camOrbit.yaw) * 3.4
     );
   }
 

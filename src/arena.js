@@ -84,7 +84,7 @@ export function buildArena(scene) {
   // ---------- Plataforma ----------
   const platform = new THREE.Mesh(
     new THREE.BoxGeometry(halfW * 2, ARENA.thickness, halfL * 2),
-    new THREE.MeshStandardMaterial({ color: 0x091422, roughness: 0.88, metalness: 0.18 })
+    new THREE.MeshStandardMaterial({ color: 0x0d1d31, roughness: 0.82, metalness: 0.22 })
   );
   // Topo rebaixado: os painéis dinâmicos formam o piso de verdade; quando um
   // some, o buraco lê como vazio em vez de revelar esta caixa como chão.
@@ -92,9 +92,9 @@ export function buildArena(scene) {
   platform.receiveShadow = true;
   group.add(platform);
 
-  // ---------- Painéis do chão dinâmico (5 × 8) ----------
-  // Cada painel é uma caixa fina com material próprio (o ciclo warning tinge
-  // o emissive por painel). A grade neon de linhas acima continua intacta.
+  // ---------- Piso da plataforma (5 × 8 painéis fixos) ----------
+  // Piso azul-escuro limpo e sempre sólido: os painéis são só o acabamento do
+  // topo (a 0,006 m) e não caem nem piscam — a grade neon roxa corre por cima.
   const TILE_COLS = 5;
   const TILE_ROWS = 8;
   const tileW = (halfW * 2) / TILE_COLS;
@@ -107,7 +107,7 @@ export function buildArena(scene) {
       const x1 = -halfW + col * tileW;
       const z1 = -halfL + row * tileD;
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x1c56c9, roughness: 0.45, metalness: 0.25,
+        color: 0x0d1d31, roughness: 0.55, metalness: 0.28,
         emissive: 0x000000, emissiveIntensity: 0
       });
       const mesh = new THREE.Mesh(tileGeo, mat);
@@ -153,7 +153,7 @@ export function buildArena(scene) {
   }
   const gridGeo = new THREE.BufferGeometry();
   gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gridPts, 3));
-  const gridMat = new THREE.LineBasicMaterial({ color: 0x9d4edd, transparent: true, opacity: 0.65 });
+  const gridMat = new THREE.LineBasicMaterial({ color: 0x9d4edd, transparent: true, opacity: 0.78 });
   const grid = new THREE.LineSegments(gridGeo, gridMat);
   group.add(grid);
 
@@ -259,15 +259,31 @@ export function buildArena(scene) {
     }
   }
 
-  // Cantos com pilares de energia.
+  // Cantos com torres de energia: coluna neon descendo do canto externo da
+  // plataforma até o vazio, cap superior e um feixe de luz subindo — escala de
+  // arena oficial sem entrar na pista.
+  const towerGlowMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0x9fdcff).multiplyScalar(1.35),
+    transparent: true,
+    opacity: 0.35,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false
+  });
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const mat = sz < 0 ? pinkMat : limeMat;
-      const pillar = edgeStrip(0.2, 1.5, 0.2, sx * (halfW + 0.02), -0.75, sz * (halfL + 0.02), mat);
-      group.add(pillar);
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), mat);
-      cap.position.set(sx * (halfW + 0.02), 0.12, sz * (halfL + 0.02));
+      const cx = sx * (halfW + 0.34);
+      const cz = sz * (halfL + 0.34);
+      const towerH = 6.6;
+      group.add(edgeStrip(0.26, towerH, 0.26, cx, -towerH / 2 - 0.08, cz, mat));
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.52, 0.52), mat);
+      cap.position.set(cx, 0.14, cz);
       group.add(cap);
+      // Feixe vertical fino e aditivo: lê como torre de iluminação de longe.
+      const glow = new THREE.Mesh(new THREE.BoxGeometry(0.1, 3.6, 0.1), towerGlowMat);
+      glow.position.set(cx, 2.2, cz);
+      group.add(glow);
     }
   }
 
@@ -320,7 +336,7 @@ export function buildArena(scene) {
   for (let i = 0; i < 6; i++) {
     const beam = new THREE.Mesh(beamGeo, beamMats[i % 2]);
     beam.scale.set(90 + (i % 3) * 25, 0.16, 0.16);
-    beam.position.set(((i % 3) - 1) * 12, 11 + i * 1.7, -14 - i * 4);
+    beam.position.set(((i % 3) - 1) * 12, 15 + i * 2, -38 - i * 4);
     beam.rotation.z = (i % 2 === 0 ? 1 : -1) * (0.42 + (i % 3) * 0.12);
     beam.rotation.y = ((i % 3) - 1) * 0.22;
     beam.userData.baseZ = beam.rotation.z;
