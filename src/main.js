@@ -688,8 +688,6 @@ const ui = {
   menuWaveBest: document.getElementById('menu-wave-best'),
   skinHint: document.getElementById('skin-hint'),
   btnQuality: document.getElementById('btn-quality'),
-  sensRange: document.getElementById('sens-range'),
-  sensLabel: document.getElementById('sens-label'),
   btnBotReset: document.getElementById('btn-bot-reset'),
   onlinePanel: document.getElementById('online-panel'),
   btnOnline: document.getElementById('btn-online'),
@@ -3023,61 +3021,6 @@ const keys = new Set();
 // não há ponteiro grosso, e não interfere em nada do teclado.
 const touch = { mx: 0, mz: 0, active: false };
 
-// Órbita livre da câmera ao redor do personagem. yaw/pitch em radianos;
-// pitch 0.58 + yaw 0 é o enquadramento panorâmico atrás do bean.
-const camOrbit = {
-  yaw: 0,
-  pitch: 0.58,
-  dragging: false,
-  pointerId: null,
-  lastX: 0,
-  lastY: 0,
-  // Mouse livre: lastX/lastY só valem depois do primeiro evento (ou do
-  // pointerenter) — hasLast evita salto ao começar a partida.
-  hasLast: false,
-  locked: false
-};
-const CAM_ORBIT = {
-  dist: 11.6,
-  pitchHome: 0.58,
-  pitchMin: 0.25,
-  pitchMax: 1.15,
-  yawSpeed: 2.1,
-  keySens: 0.0065,
-  touchSens: 0.0075,
-  pitchKey: 0.004,
-  // Delta cru do mouse (Pointer Lock ou movimento livre): px → radianos.
-  mouseSens: 0.0026,
-  mousePitchSens: 0.0022
-};
-// Multiplicador global do giro (mouse, toque e Q/E), ajustável no slider da
-// pausa; carregado do localStorage no boot.
-let camSensitivity = 1;
-
-function readCamSensitivity() {
-  try {
-    const saved = parseFloat(localStorage.getItem(STORAGE.camSensitivity));
-    return Number.isFinite(saved) ? saved : 1;
-  } catch {
-    return 1;
-  }
-}
-
-function applyCamSensitivity(value, persist = true) {
-  const v = Number(value);
-  camSensitivity = Number.isFinite(v) ? Math.max(0.2, Math.min(2.5, v)) : 1;
-  if (ui.sensLabel) ui.sensLabel.textContent = `SENSIBILIDADE: ${camSensitivity.toFixed(1)}x`;
-  if (ui.sensRange) ui.sensRange.value = camSensitivity.toFixed(1);
-  if (persist) {
-    try {
-      localStorage.setItem(STORAGE.camSensitivity, camSensitivity.toFixed(1));
-    } catch {
-      /* sem storage: a sensibilidade vale só para esta sessão */
-    }
-  }
-  return camSensitivity;
-}
-
 // Preenchido pelo setupTouchControls quando o joystick existe no DOM. O pause
 // por rotação usa isto para soltar o dedo que estiver no stick.
 let resetTouchStick = () => {};
@@ -3181,11 +3124,8 @@ function moveDir() {
       mz /= len;
     }
   }
-  // Gira o vetor local (mx direita, mz ré) pelo yaw da câmera: W / stick para
-  // cima sempre aponta para onde a câmera olha, como no Stumble Guys.
-  const c = Math.cos(camOrbit.yaw);
-  const s = Math.sin(camOrbit.yaw);
-  return { mx: mx * c + mz * s, mz: -mx * s + mz * c };
+  // Controle direto padrão: W/S em Z e A/D em X, sem rotação pela câmera.
+  return { mx, mz };
 }
 
 function playerIntent() {
@@ -3240,13 +3180,10 @@ function togglePause() {
   if (rotatePause) return;
   if (state.mode === 'playing') {
     state.mode = 'paused';
-    endCamOrbitDrag();
-    camOrbit.hasLast = false;
     showScreen('pause');
     audio.ui();
   } else if (state.mode === 'paused') {
     state.mode = 'playing';
-    camOrbit.hasLast = false;
     showScreen(null);
     audio.ui();
   }
@@ -3278,14 +3215,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (code === 'Escape' || code === 'KeyP') {
-    // Solta o Pointer Lock junto com a pausa: o cursor volta ao menu/janela.
-    exitPointerLock();
     togglePause();
-    return;
-  }
-  if (code === 'KeyC') {
-    camOrbit.yaw = 0;
-    camOrbit.pitch = CAM_ORBIT.pitchHome;
     return;
   }
   if (code === 'KeyR') {
@@ -3305,7 +3235,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
     keys.add(code);
   }
 });
@@ -3338,7 +3268,6 @@ function pauseForFocusLoss() {
 
 window.addEventListener('blur', () => {
   keys.clear();
-  endCamOrbitDrag();
   pauseForFocusLoss();
 });
 
@@ -3358,142 +3287,6 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button === 0) playerDashKey();
 });
 
-// ───────────────────────────── Câmera orbital ─────────────────────────────
-// PC: giro livre — o mouse gira a câmera durante a partida sem segurar botão.
-// Com Pointer Lock o delta vem de movementX/Y; sem lock a câmera gira pela
-// posição do cursor fora da deadzone central, o que mantém o mouse parado no
-// meio sem girar sozinho. Mobile: dedo na metade direita do canvas, longe do
-// joystick (metade esquerda) e dos botões, que capturam o próprio toque.
-const camOrbitEl = canvas;
-camOrbitEl.addEventListener('contextmenu', (e) => e.preventDefault());
-
-function endCamOrbitDrag() {
-  if (camOrbit.pointerId !== null) {
-    try {
-      camOrbitEl.releasePointerCapture(camOrbit.pointerId);
-    } catch {
-      /* já liberado ou ponteiro sintético */
-    }
-  }
-  camOrbit.dragging = false;
-  camOrbit.pointerId = null;
-}
-
-function clampPitch(value) {
-  return Math.max(CAM_ORBIT.pitchMin, Math.min(CAM_ORBIT.pitchMax, value));
-}
-
-function applyCamOrbitDelta(dx, dy, sens, pitchSens = sens * 0.72) {
-  // dx/dy são o deslocamento bruto (px) desde o evento anterior; o giro para
-  // no instante em que o mouse para, não há velocidade residual.
-  camOrbit.yaw -= dx * sens * camSensitivity;
-  camOrbit.pitch = clampPitch(camOrbit.pitch + dy * pitchSens * camSensitivity);
-}
-
-function exitPointerLock() {
-  if (document.pointerLockElement === camOrbitEl) {
-    try {
-      document.exitPointerLock();
-    } catch {
-      /* navegador já liberou o cursor */
-    }
-  }
-}
-
-// Clique esquerdo na partida: dash (atalho de mouse) e Pointer Lock opcional.
-// Se o navegador recusar o lock, o giro livre pelo delta do cursor assume.
-camOrbitEl.addEventListener('pointerdown', (e) => {
-  if (state.mode !== 'playing') return;
-  if (e.pointerType === 'mouse' && e.button === 0) {
-    if (document.pointerLockElement !== camOrbitEl && typeof camOrbitEl.requestPointerLock === 'function') {
-      try {
-        const pending = camOrbitEl.requestPointerLock();
-        if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-      } catch {
-        /* sem Pointer Lock: o cursor livre continua girando a câmera */
-      }
-    }
-    return;
-  }
-  const touchRightHalf = e.pointerType !== 'mouse' && e.clientX >= window.innerWidth * 0.5;
-  if (!touchRightHalf || camOrbit.dragging) return;
-  camOrbit.dragging = true;
-  camOrbit.pointerId = e.pointerId;
-  camOrbit.lastX = e.clientX;
-  camOrbit.lastY = e.clientY;
-  try {
-    camOrbitEl.setPointerCapture(e.pointerId);
-  } catch {
-    /* ponteiro sintético: segue sem captura */
-  }
-  e.preventDefault();
-});
-
-document.addEventListener('pointerlockchange', () => {
-  camOrbit.locked = document.pointerLockElement === camOrbitEl;
-  // Solta ou assume o lock: o próximo evento livre recomeça a contagem sem
-  // salto (o cursor pode ter sido reposicionado pelo navegador).
-  camOrbit.hasLast = false;
-});
-
-// Giro guiado pelo deslocamento do mouse (nunca pela posição na tela):
-// - com Pointer Lock: movementX/movementY do próprio evento;
-// - sem lock: delta de clientX/clientY desde o evento anterior; o primeiro
-//   movimento (ou o pointerenter no canvas) só ancora lastX/lastY.
-window.addEventListener('mousemove', (e) => {
-  if (state.mode !== 'playing') {
-    camOrbit.hasLast = false;
-    return;
-  }
-  if (document.pointerLockElement === camOrbitEl) {
-    camOrbit.locked = true;
-    applyCamOrbitDelta(e.movementX || 0, e.movementY || 0, CAM_ORBIT.mouseSens, CAM_ORBIT.mousePitchSens);
-    return;
-  }
-  if (camOrbit.locked) camOrbit.locked = false;
-  if (!camOrbit.hasLast) {
-    camOrbit.lastX = e.clientX;
-    camOrbit.lastY = e.clientY;
-    camOrbit.hasLast = true;
-    return;
-  }
-  const dx = e.clientX - camOrbit.lastX;
-  const dy = e.clientY - camOrbit.lastY;
-  camOrbit.lastX = e.clientX;
-  camOrbit.lastY = e.clientY;
-  applyCamOrbitDelta(dx, dy, CAM_ORBIT.mouseSens, CAM_ORBIT.mousePitchSens);
-});
-
-// Ancorar no ponto de entrada evita que o primeiro movimento dentro do canvas
-// seja medido desde uma posição antiga do cursor.
-camOrbitEl.addEventListener('pointerenter', (e) => {
-  if (e.pointerType !== 'mouse') return;
-  camOrbit.lastX = e.clientX;
-  camOrbit.lastY = e.clientY;
-  camOrbit.hasLast = true;
-});
-
-camOrbitEl.addEventListener('pointerleave', (e) => {
-  if (e.pointerType === 'mouse') camOrbit.hasLast = false;
-});
-
-// Arrasto touch na metade direita: delta direto, como antes.
-camOrbitEl.addEventListener('pointermove', (e) => {
-  if (!camOrbit.dragging || e.pointerId !== camOrbit.pointerId) return;
-  const dx = e.clientX - camOrbit.lastX;
-  const dy = e.clientY - camOrbit.lastY;
-  camOrbit.lastX = e.clientX;
-  camOrbit.lastY = e.clientY;
-  applyCamOrbitDelta(dx, dy, CAM_ORBIT.touchSens);
-});
-
-for (const endType of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-  camOrbitEl.addEventListener(endType, (e) => {
-    if (!camOrbit.dragging || e.pointerId !== camOrbit.pointerId) return;
-    camOrbit.dragging = false;
-    camOrbit.pointerId = null;
-  });
-}
 
 // Vitrine do lobby: arrastar na tela gira o bean no próprio eixo (o menu não
 // captura o toque, então o canvas recebe o gesto inteiro).
@@ -3652,10 +3445,6 @@ function resetGame() {
   state.spectating = false;
   state.spectateSlot = -1;
   state.spectatePending = false;
-  camOrbit.yaw = 0;
-  camOrbit.pitch = CAM_ORBIT.pitchHome;
-  camOrbit.hasLast = false;
-  endCamOrbitDrag();
   state.shake = 0;
   state.fovKick = 0;
   state.deaths.length = 0;
@@ -4020,9 +3809,6 @@ document.getElementById('btn-endless').addEventListener('click', continueEndless
 document.getElementById('btn-again').addEventListener('click', onAgainClick);
 document.getElementById('btn-retry').addEventListener('click', onAgainClick);
 document.getElementById('btn-quality').addEventListener('click', cycleQuality);
-if (ui.sensRange) {
-  ui.sensRange.addEventListener('input', () => applyCamSensitivity(ui.sensRange.value));
-}
 if (ui.btnBotReset) ui.btnBotReset.addEventListener('click', resetBotBrain);
 
 // ───────────────────────────── Passo fixo ─────────────────────────────
@@ -4209,36 +3995,14 @@ function updateCamera(dt) {
     }
   } else {
     if (arenaRefs.podium) arenaRefs.podium.visible = false;
-    // Q/E giram suave enquanto seguradas; só em partida viva (inclui espectador).
-    if (state.mode === 'playing') {
-      const turn = (keys.has('KeyQ') ? 1 : 0) - (keys.has('KeyE') ? 1 : 0);
-      if (turn !== 0) camOrbit.yaw += turn * CAM_ORBIT.yawSpeed * camSensitivity * dt;
-    }
-    // Mantém o yaw limitado a uma volta para não perder precisão depois de
-    // muitas rotações.
-    camOrbit.yaw = Math.atan2(Math.sin(camOrbit.yaw), Math.cos(camOrbit.yaw));
 
     const spectated = state.spectating ? spectateChar(state.spectateSlot) : null;
     const p = spectated && spectated.alive ? spectated.pos : player.pos;
 
-    // Órbita esférica afastada em torno do bean: raio 11,6 m. Centralizada
-    // (yaw 0 / pitch 0.58) dá exatamente a panorâmica original — câmera a
-    // 9,7 m atrás (z + 9.8) e 6,4 m de altura, olhando o corredor à frente.
-    const cosP = Math.cos(camOrbit.pitch);
-    const sinP = Math.sin(camOrbit.pitch);
-    const anchorX = p.x * 0.65;
-    const anchorY = Math.max(0, p.y) * 0.35;
-    const anchorZ = p.z;
-    camDesired.set(
-      anchorX + Math.sin(camOrbit.yaw) * cosP * CAM_ORBIT.dist,
-      anchorY + sinP * CAM_ORBIT.dist,
-      anchorZ + Math.cos(camOrbit.yaw) * cosP * CAM_ORBIT.dist
-    );
-    camTarget.set(
-      p.x * 0.8 - Math.sin(camOrbit.yaw) * 3.4,
-      1.35 + Math.max(0, p.y) * 0.4,
-      p.z - Math.cos(camOrbit.yaw) * 3.4
-    );
+    // Câmera fixa clássica: centralizada atrás do alvo, 9,8 m de z atrás e
+    // 6,4 m de altura, olhando o corredor à frente.
+    camDesired.set(p.x * 0.55, 6.4 + Math.max(-1, p.y) * 0.28, p.z + 9.8);
+    camTarget.set(p.x * 0.72, 1.2 + Math.max(0, p.y) * 0.4, p.z - 5.5);
   }
 
   const shake = state.shake * state.shake * motionScale();
@@ -4304,7 +4068,6 @@ function animate(now) {
 
 // ───────────────────────────── Boot ─────────────────────────────
 loadBest();
-applyCamSensitivity(readCamSensitivity(), false);
 resetGame();
 resetDemo();
 applyQuality(qualityId, { persist: false });
@@ -4360,11 +4123,6 @@ window.BlockDash = {
   audio,
   syncShadow,
   touch,
-  camOrbit,
-  applyCamSensitivity,
-  get camSensitivity() {
-    return camSensitivity;
-  },
   startGame,
   resetGame,
   resetDemo,
