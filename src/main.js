@@ -517,7 +517,7 @@ function createWall(data, speed) {
   }
 
   scene.add(group);
-  const wall = { group, boxes: data.boxes, speed, name: data.name };
+  const wall = { group, boxes: data.boxes, speed, name: data.name, fallVy: 0 };
   wall.id = `${data.name || 'wall'}-${(wallSeq += 1)}`;
   return wall;
 }
@@ -3608,7 +3608,14 @@ function menuUpdate(h) {
   for (let i = walls.length - 1; i >= 0; i--) {
     const wall = walls[i];
     wall.group.position.z += wall.speed * h;
-    if (wall.group.position.z > DEMO.despawnZ) {
+    // Borda traseira da plataforma: a parede não fica flutuando no ar —
+    // solta a gravidade e tomba para frente enquanto ainda anda em z.
+    if (wall.group.position.z > ARENA.halfL) {
+      wall.fallVy -= 32 * h;
+      wall.group.position.y += wall.fallVy * h;
+      wall.group.rotation.x += 1.35 * h;
+    }
+    if (wall.group.position.y < -10 || wall.group.position.z > DEMO.despawnZ) {
       disposeWall(wall);
       walls.splice(i, 1);
     }
@@ -3883,7 +3890,14 @@ function fixedUpdate(h) {
   for (let i = walls.length - 1; i >= 0; i--) {
     const wall = walls[i];
     wall.group.position.z += wall.speed * h;
-    if (wall.group.position.z > ARENA.despawnZ + 8) {
+    // Passou da borda traseira (z > halfL): cai no vazio com gravidade e
+    // inclinação para frente, em vez de flutuar sobre a arena.
+    if (wall.group.position.z > ARENA.halfL) {
+      wall.fallVy -= 32 * h;
+      wall.group.position.y += wall.fallVy * h;
+      wall.group.rotation.x += 1.35 * h;
+    }
+    if (wall.group.position.y < -10 || wall.group.position.z > ARENA.despawnZ) {
       disposeWall(wall);
       walls.splice(i, 1);
     }
