@@ -115,6 +115,7 @@ export const STORAGE = {
   bestWave: 'blockdash3d.bestWave',
   selectedSkin: 'blockdash3d.selectedSkin',
   quality: 'blockdash3d.quality',
+  camSensitivity: 'blockdash3d.camSensitivity',
   botBrain: 'blockdash_bot_brain_v1'
 };
 
