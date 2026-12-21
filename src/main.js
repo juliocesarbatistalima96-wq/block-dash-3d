@@ -13,6 +13,8 @@ import { audio } from './audio.js';
 import { createBean, updateBean, syncShadow, applyBeanSkin, createNameTag, showBeanEmote } from './character.js';
 import { buildArena } from './arena.js';
 import { pickPattern, buildPattern, createSeededRng } from './waves.js';
+import { createBotAI } from './bot-ai.js';
+import { createPhysics } from './physics.js';
 import { createParticles } from './particles.js';
 import { mountMusic } from './music.js';
 import {
@@ -534,6 +536,7 @@ function createCharacter(isPlayer, color, index) {
   const bean = createBean(color, isPlayer);
   scene.add(bean.group);
   scene.add(bean.shadow);
+  if (bean.dashRing) scene.add(bean.dashRing);
 
   const ch = {
     index,
@@ -726,6 +729,37 @@ const ui = {
   deadTime: document.getElementById('dead-time'),
   deadBest: document.getElementById('dead-best')
 };
+
+// ───────────────────────────── Módulos: IA e física ─────────────────────────────
+// A IA dos bots e a física vivem em módulos próprios (bot-ai.js, physics.js)
+// e recebem o estado compartilhado por injeção. main.js continua dono do
+// estado, do spawner, do render e da rede; nada aqui importa main.js.
+const netFlags = { applyingRemoteBreak: false };
+
+const botAI = createBotAI({
+  walls,
+  bots,
+  onBrainChange: () => {
+    if (ui.botGen) setHudText(ui.botGen, 'gen', String(botAI.getBrain().generation));
+  }
+});
+
+const physics = createPhysics({
+  walls,
+  characters,
+  player,
+  fx,
+  audio,
+  state,
+  net,
+  netBroadcast,
+  netSendToHost,
+  netFlags,
+  eliminate,
+  penalizeLastDecision: botAI.penalizeLastDecision,
+  showToast,
+  triggerImpact
+});
 
 // ───────────────────────────── Qualidade ─────────────────────────────
 function qualityRatio() {
@@ -1025,7 +1059,7 @@ function updateHud() {
   setHudText(ui.wave, 'wave', String(state.wave));
   setHudText(ui.time, 'time', state.time.toFixed(1));
   setHudText(ui.best, 'best', state.bestTime > 0 ? fmt(state.bestTime) : '—');
-  if (ui.botGen) setHudText(ui.botGen, 'gen', String(botBrain.generation));
+  if (ui.botGen) setHudText(ui.botGen, 'gen', String(botAI.getBrain().generation));
 }
 
 // ───────────────────────────── Física ─────────────────────────────
@@ -1034,164 +1068,11 @@ function updateHud() {
 // então nenhum `new THREE.Vector3` por impacto entra no GC do passo fixo.
 const _tmpVec = new THREE.Vector3();
 
-function tryJump(ch) {
-  if (!ch.alive || ch.dashTime > 0 || ch.stun > 0) return false;
-  if (!(ch.grounded || ch.coyote > 0)) return false;
-
-  const P = ch.isPlayer ? PHYS.player : PHYS.bot;
-  ch.vel.y = P.jump;
-  ch.grounded = false;
-  ch.coyote = 0;
-  ch.jumpBuffer = 0;
-
-  if (ch.isPlayer) {
-    audio.jump();
-    fx.dust(ch.pos, 8, 0xd8fbff);
-    fx.burst(ch.pos, 0x9ff8ff, 6, {
-      speed: 2.2,
-      up: 1.5,
-      grav: -5,
-      drag: 2.6,
-      life: 0.4,
-      size: 0.08,
-      glow: true
-    });
-  } else if (Math.abs(ch.pos.z - player.pos.z) < 24) {
-    fx.dust(ch.pos, 2, ch.color);
-  }
-  return true;
-}
-
-function tryDash(ch, dx, dz) {
-  if (!ch.alive || ch.dashCd > 0) return false;
-  if (!ch.grounded && ch.dashUsed) return false;
-  if (ch.stun > 0) return false;
-
-  let len = Math.hypot(dx, dz);
-  if (len < 1e-4) {
-    dx = 0;
-    dz = -1;
-    len = 1;
-  }
-  dx /= len;
-  dz /= len;
-
-  // Dash é um impulso horizontal limpo: sem subida e sem gravidade enquanto
-  // durar. No ar isso evita a parábola que atrapalhava alinhar o bloco dourado.
-  const airDash = !ch.grounded;
-  ch.vel.x = dx * PHYS.dash.speed;
-  ch.vel.z = dz * PHYS.dash.speed;
-  ch.vel.y = 0;
-  ch.dashTime = PHYS.dash.time;
-  ch.dashCd = PHYS.dash.cooldown;
-  ch.trailTimer = 0;
-  if (airDash) ch.dashUsed = true;
-  ch.grounded = false;
-
-  if (ch.isPlayer) {
-    audio.dash();
-    fx.dust(ch.pos, 9);
-    state.shake = Math.max(state.shake, 0.2);
-    state.fovKick = Math.max(state.fovKick, 3.4);
-  }
-  return true;
-}
-
-// Espinhos não matam: arremessam para trás e para cima e atordoam por 0,5 s.
-// A eliminação só vem depois, se o corpo cair da plataforma ou tocar no laser.
-function hitHazard(ch, wall, b) {
-  if (ch.hazardCd > 0) return;
-  // Bot que alcançou um bloco de espinho: a ação da decisão daquela parede
-  // perde peso (uma vez só — a decisão é limpa no reforço).
-  if (!ch.isPlayer) penalizeLastDecision(ch, wall.id);
-  ch.hazardCd = PHYS.hazard.cooldown;
-  ch.stun = PHYS.hazard.stun;
-  ch.dashTime = 0;
-  ch.grounded = false;
-  ch.dashUsed = false;
-
-  // Devolve o corpo para trás da face do bloco, no sentido +Z (o mesmo para
-  // onde a parede viaja), e soma o empurrão à velocidade dela.
-  const bz = wall.group.position.z + b.z;
-  const bodyRadius = ch.isPlayer ? PHYS.player.radius : PHYS.bot.radius;
-  const rear = bz + b.d / 2 + bodyRadius + 0.03;
-  if (ch.pos.z < rear) ch.pos.z = rear;
-
-  ch.vel.z = Math.max(ch.vel.z, wall.speed + PHYS.hazard.knockZ);
-  ch.vel.y = Math.max(ch.vel.y, PHYS.hazard.knockY);
-  ch.vel.x += (Math.random() * 2 - 1) * 2.2;
-
-  const at = _tmpVec.set(ch.pos.x, ch.pos.y + 0.55, ch.pos.z);
-  fx.burst(at, 0xff3345, 16, {
-    speed: 7,
-    up: 6,
-    life: 0.5,
-    size: 0.14,
-    glow: true
-  });
-  fx.burst(at, 0xfff0c0, 8, {
-    speed: 4,
-    up: 5,
-    life: 0.3,
-    size: 0.09,
-    glow: true
-  });
-
-  if (ch.isPlayer) {
-    audio.spike();
-    state.shake = Math.max(state.shake, 0.55);
-    state.fovKick = Math.max(state.fovKick, 4.2);
-    triggerImpact();
-  }
-}
-
-function breakBox(wall, b, source) {
-  if (b.broken) return;
-  b.broken = true;
-  if (b.mesh) b.mesh.visible = false;
-
-  // Quebra sincronizada: host propaga a própria (bots/host) e retransmite a
-  // dos clientes; cliente avisa o host, que aplica e retransmite aos outros.
-  if (wall.netSeq != null && !applyingRemoteBreak) {
-    const msg = { type: 'break', wallSeq: wall.netSeq, boxIndex: wall.boxes.indexOf(b) };
-    if (net.role === 'host') netBroadcast(msg);
-    else if (net.role === 'client') netSendToHost(msg);
-  }
-
-  const wp = _tmpVec.set(b.x, b.y, wall.group.position.z + b.z);
-  fx.shards(wp, 0xffc23a, 18);
-  fx.burst(wp, 0xfff3c4, 8, {
-    speed: 9,
-    up: 8,
-    life: 0.45,
-    size: 0.07,
-    vz: wall.speed * 0.35,
-    grav: -10,
-    glow: true
-  });
-
-  const dist = player.alive ? player.pos.distanceTo(wp) : 20;
-
-  if (source && source.isPlayer) {
-    state.breakCombo += 1;
-    state.comboTimer = 3.2;
-    audio.comboBreak(state.breakCombo);
-    if (state.breakCombo >= 2) showToast(`COMBO ${state.breakCombo}X`);
-    state.shake = Math.max(state.shake, 0.34);
-    state.fovKick = Math.max(state.fovKick, 2.4);
-  } else if (state.mode !== 'menu') {
-    // Demo do menu: a quebra aparece, mas sem áudio nem tremor de câmera.
-    audio.breakBlock(Math.max(0.18, 1 - dist / 45));
-    if (player.alive && dist < 14) {
-      state.shake = Math.max(state.shake, 0.1);
-    }
-  }
-}
 
 function eliminate(ch, cause) {
   if (!ch.alive) return;
   // Bot eliminado: a ação da última decisão perde peso.
-  if (!ch.isPlayer) penalizeLastDecision(ch);
+  if (!ch.isPlayer) botAI.penalizeLastDecision(ch);
   const finalCause = cause || ch.lastCause || 'void';
   ch.lastCause = finalCause;
   ch.alive = false;
@@ -1309,864 +1190,7 @@ function updateDead(ch, h) {
   }
 }
 
-function simulateCharacter(ch, h, intent) {
-  if (!ch.alive) return;
 
-  const P = ch.isPlayer ? PHYS.player : PHYS.bot;
-  ch.prevY = ch.pos.y;
-  const prevX = ch.pos.x;
-  const prevZ = ch.pos.z;
-
-  // Recarga do dash: som só na borda ready=false→true. A flag por personagem
-  // impede repetir o blip enquanto dashCd fica em 0.
-  const dashReadyBefore = ch.dashReadyState;
-  if (ch.dashCd > 0) ch.dashCd = Math.max(0, ch.dashCd - h);
-  ch.dashReadyState = ch.dashCd <= 0;
-  if (ch.dashReadyState && !dashReadyBefore && ch.isPlayer && ch.grounded) audio.dashReady();
-  if (ch.hazardCd > 0) ch.hazardCd = Math.max(0, ch.hazardCd - h);
-  if (ch.bounceCd > 0) ch.bounceCd = Math.max(0, ch.bounceCd - h);
-  if (ch.jumpBuffer > 0) ch.jumpBuffer = Math.max(0, ch.jumpBuffer - h);
-  if (ch.bumpCd > 0) ch.bumpCd -= h;
-  if (ch.stun > 0) {
-    ch.stun -= h;
-    intent.mx = 0;
-    intent.mz = 0;
-    intent.jump = false;
-    intent.dash = false;
-  }
-
-  // Jump buffer: se o pulo foi apertado um pouco antes do chão, ele dispara
-  // no primeiro passo com piso disponível (inclusive no coyote time).
-  if (ch.jumpBuffer > 0 && ch.stun <= 0 && ch.dashTime <= 0 && (ch.grounded || ch.coyote > 0)) {
-    tryJump(ch);
-  }
-  if (intent.jump) tryJump(ch);
-  if (intent.dash) tryDash(ch, intent.dx, intent.dz);
-
-  let mx = intent.mx;
-  let mz = intent.mz;
-  const len = Math.hypot(mx, mz);
-  if (len > 1e-4) {
-    mx /= len;
-    mz /= len;
-  } else {
-    mx = 0;
-    mz = 0;
-  }
-
-  if (ch.dashTime > 0) {
-    ch.trailTimer -= h;
-    if (ch.trailTimer <= 0) {
-      ch.trailTimer = 0.026;
-      const sp = Math.hypot(ch.vel.x, ch.vel.z);
-      if (sp > 1 && (ch.isPlayer || Math.abs(ch.pos.z - player.pos.z) < 24)) {
-        const inv = 1 / sp;
-        fx.dashTrail(
-          ch.pos.x,
-          ch.pos.y + 0.55,
-          ch.pos.z,
-          ch.isPlayer ? ch.trailColor : ch.color,
-          ch.vel.x * inv,
-          ch.vel.z * inv,
-          ch.isPlayer ? 3 : 1
-        );
-        // Mergulho do jogador levanta poeira/faísca por baixo do corpo.
-        if (ch.isPlayer) fx.dust(ch.pos, 2, 0xd8fbff);
-      }
-    }
-    ch.dashTime -= h;
-  } else {
-    const accel = ch.grounded ? P.accelGround : P.accelAir;
-    const k = 1 - Math.exp(-accel * h);
-    ch.vel.x += (mx * P.speed - ch.vel.x) * k;
-    ch.vel.z += (mz * P.speed - ch.vel.z) * k;
-  }
-
-  // Dash aéreo ignora a gravidade para manter a linha reta; fora dele, a queda
-  // recebe o multiplicador de aterrissagem firme.
-  if (ch.dashTime <= 0) {
-    const fall = ch.vel.y < 0 ? PHYS.fallMultiplier : 1;
-    ch.vel.y += PHYS.gravity * fall * h;
-  }
-  ch.pos.x += ch.vel.x * h;
-  ch.pos.z += ch.vel.z * h;
-  ch.pos.y += ch.vel.y * h;
-
-  let grounded = false;
-  let carried = 0;
-  // Raio da entidade: player e bot têm o mesmo valor hoje, mas a física lê o
-  // raio do tipo certo (P) para não quebrar se um deles mudar.
-  const r = P.radius;
-  const bodyH = 1.14;
-  const hitInset = PHYS.hitInset;
-
-  for (const wall of walls) {
-    const wz = wall.group.position.z;
-    if (wz < ch.pos.z - 10 || wz > ch.pos.z + 10) continue;
-
-    for (const b of wall.boxes) {
-      if (b.broken) continue;
-
-      const bx = b.x;
-      const bz = wz + b.z;
-      // 12% de margem a menos em X/Z mata o encostão fantasma. Durante o
-      // dash, bloco quebrável ganha caixa frontal maior para o break perdoar
-      // raspar de lado; o resto do mundo continua com a caixa reduzida.
-      const inset = ch.dashTime > 0 && b.breakable ? PHYS.dashHitInset : hitInset;
-      const hw = (b.w / 2) * inset;
-      const hd = (b.d / 2) * inset;
-      // Limite lateral de ejeção: em caixa larga o limite encolhido (hw + r)
-      // cai DENTRO do visual da parede, e o corpo desliza "através" da quina
-      // por dentro do modelo. Ejetar pelo menos até a face visual + folga
-      // mantém o centro fora do footprint desenhado em qualquer largura.
-      const sideBound = Math.max(hw + r, b.w / 2 + r * 0.55);
-      const hh = b.h / 2;
-      const top = b.y + hh;
-      const bottom = b.y - hh;
-      // Laser e espinho também perdem 12% no eixo Y: passar raspando por cima
-      // ou por baixo não mata nem empurra.
-      const yPad = hh * (1 - hitInset);
-
-      // Faixa visual fora da hitbox: em caixa larga, hw + r < b.w/2 e o centro
-      // entra no desenho da parede deslizando pela quina sem nunca colidir
-      // (o bean da foto, encostado na quina interna do vão). Se o centro está
-      // dentro do footprint visual — e não é pouso no topo — ejeta pela face
-      // visual mais próxima antes dos testes de colisão de baixo.
-      if (!b.laser && !b.hazard && !b.bounce && !(ch.dashTime > 0 && b.breakable)) {
-        const landingNow =
-          ch.vel.y <= 0.01 && ch.prevY >= top - 0.04 && ch.pos.y <= top + 0.03;
-        if (
-          !landingNow &&
-          Math.abs(ch.pos.x - bx) < b.w / 2 &&
-          Math.abs(ch.pos.z - bz) < b.d / 2 &&
-          ch.pos.y < top - 0.01 &&
-          ch.pos.y + bodyH > bottom + 0.01
-        ) {
-          const vPenX = b.w / 2 - Math.abs(ch.pos.x - bx);
-          const vPenZ = b.d / 2 - Math.abs(ch.pos.z - bz);
-          if (vPenX < vPenZ) {
-            const side = ch.pos.x >= bx ? 1 : -1;
-            ch.pos.x = bx + side * (b.w / 2 + r * 0.55);
-            if (ch.vel.x * side < 0) ch.vel.x = 0;
-          } else {
-            const sideZ = ch.pos.z >= bz ? 1 : -1;
-            ch.pos.z = bz + sideZ * (b.d / 2 + r * 0.55);
-            if (sideZ > 0) ch.vel.z = Math.max(ch.vel.z, wall.speed);
-            else ch.vel.z = Math.min(ch.vel.z, wall.speed);
-          }
-          if (Math.abs(ch.pos.x - bx) >= hw + r || Math.abs(ch.pos.z - bz) >= hd + r) continue;
-        }
-      }
-
-      if (Math.abs(ch.pos.x - bx) >= hw + r) continue;
-      if (Math.abs(ch.pos.z - bz) >= hd + r) continue;
-
-      const yOverlap = ch.pos.y < top - 0.01 && ch.pos.y + bodyH > bottom + 0.01;
-      const yOverlapTight = ch.pos.y < top - yPad && ch.pos.y + bodyH > bottom + yPad;
-
-      if (b.laser) {
-        // Laser é letal: encostar elimina na hora.
-        if (yOverlapTight) {
-          eliminate(ch, 'laser');
-          return;
-        }
-        continue;
-      }
-
-      // Espinhos: qualquer contato (inclusive pousar em cima) dá knockback.
-      if (b.hazard) {
-        if (ch.pos.y < top - yPad + 0.06 && ch.pos.y + bodyH > bottom + yPad + 0.01) {
-          hitHazard(ch, wall, b);
-        }
-        continue;
-      }
-
-      // Pad de impulso: encostar lança o corpo para cima com a mola e devolve
-      // o dash aéreo. O cooldown evita re-trigger a cada passo do passo fixo
-      // (o pad tem 1,6 m de profundidade e a parede anda ~0,05 m por passo).
-      if (b.bounce) {
-        if (yOverlap && ch.bounceCd <= 0) {
-          ch.bounceCd = 0.25;
-          ch.vel.y = P.jump * 1.58;
-          ch.grounded = false;
-          ch.coyote = 0;
-          ch.dashUsed = false;
-
-          const at = _tmpVec.set(ch.pos.x, ch.pos.y + 0.35, ch.pos.z);
-          fx.burst(at, 0x1de9b6, 12, {
-            speed: 4.5,
-            up: 7,
-            life: 0.45,
-            size: 0.1,
-            glow: true
-          });
-
-          if (ch.isPlayer) {
-            audio.bounce();
-            state.fovKick = Math.max(state.fovKick, 2.2);
-          } else if (player.alive && ch.pos.distanceTo(player.pos) < 14) {
-            audio.bounce(0.35);
-          }
-        }
-        continue;
-      }
-
-      if (yOverlap && ch.dashTime > 0 && b.breakable) {
-        breakBox(wall, b, ch);
-        continue;
-      }
-
-      // Pousar em cima do bloco.
-      if (ch.vel.y <= 0.01 && ch.prevY >= top - 0.04 && ch.pos.y <= top + 0.03) {
-        ch.pos.y = top;
-        ch.vel.y = 0;
-        grounded = true;
-        carried = Math.max(carried, wall.speed);
-        continue;
-      }
-
-      if (yOverlap) {
-        // Depenetração pelo eixo de menor penetração. Bater de frente tem penZ
-        // pequeno e resolve em Z, como sempre. Raspar a quina tem penX pequeno e
-        // resolve em X: a posição sai pela lateral e a velocidade em Z fica
-        // intacta — atrito zero no contato lateral, então o corpo desliza pela
-        // quina sem frear (side clutch) em vez de ser jogado para trás.
-        const penX = hw + r - Math.abs(ch.pos.x - bx);
-        const penZ = hd + r - Math.abs(ch.pos.z - bz);
-
-        if (penX < penZ) {
-          const side = ch.pos.x >= bx ? 1 : -1;
-          ch.pos.x = bx + side * sideBound;
-          // Só cancela o componente que entra no bloco; o que sai continua.
-          if (ch.vel.x * side < 0) ch.vel.x = 0;
-          // Quina: quem entrou pela frente/trás NÃO desliza para dentro do
-          // canal lateral — segurando diagonal no canto, o corpo era ejetado
-          // pra lateral com o Z ainda dentro da parede e atravessava o bloco
-          // deslizando por dentro da profundidade dele. Volta pra face de
-          // origem; contornar a quina só por fora do footprint continua livre.
-          if (prevZ >= bz + hd + r) {
-            ch.pos.z = bz + hd + r;
-            ch.vel.z = Math.max(ch.vel.z, wall.speed);
-          } else if (prevZ <= bz - hd - r) {
-            ch.pos.z = bz - hd - r;
-            ch.vel.z = Math.min(ch.vel.z, wall.speed);
-          }
-        } else {
-          if (ch.isPlayer && ch.bumpCd <= 0) {
-            const closing = Math.abs(ch.vel.z - wall.speed);
-            if (closing > 4) {
-              ch.bumpCd = 0.4;
-              const force = Math.min(1, (closing - 4) / 12);
-              state.shake = Math.max(state.shake, 0.16 + force * 0.34);
-              state.fovKick = Math.max(state.fovKick, 1.4 + force * 2);
-              audio.bump();
-              fx.dust(ch.pos, 3, 0x9fd8ff);
-            }
-          }
-          if (ch.pos.z >= bz) {
-            ch.pos.z = bz + hd + r;
-            ch.vel.z = Math.max(ch.vel.z, wall.speed);
-          } else {
-            ch.pos.z = bz - hd - r;
-            ch.vel.z = Math.min(ch.vel.z, wall.speed);
-          }
-          // Quina simétrica: quem entrou pela lateral não fura pela frente —
-          // volta também pra face lateral de origem, sem deslizar por dentro.
-          if (prevX >= bx + sideBound) {
-            ch.pos.x = bx + sideBound;
-            if (ch.vel.x < 0) ch.vel.x = 0;
-          } else if (prevX <= bx - sideBound) {
-            ch.pos.x = bx - sideBound;
-            if (ch.vel.x > 0) ch.vel.x = 0;
-          }
-        }
-      }
-    }
-  }
-
-  if (carried > 0) ch.pos.z += carried * h;
-
-  // Plataforma: chão sempre sólido dentro dos limites (Block Dash clássico,
-  // sem painéis que caem). Fora de ARENA.halfW/halfL é vazio de verdade (killY).
-  if (Math.abs(ch.pos.x) <= ARENA.halfW && Math.abs(ch.pos.z) <= ARENA.halfL) {
-    if (ch.pos.y <= 0) {
-      ch.pos.y = 0;
-      if (ch.vel.y < 0) ch.vel.y = 0;
-      grounded = true;
-    }
-  }
-
-  // Cerca de laser lateral: encostar nas bordas esquerda/direita elimina na
-  // hora. O corpo encosta no plano quando o centro chega a um raio da borda;
-  // acima dos feixes passa. Fundo e traseira não têm cerca — ali é queda.
-  if (ch.pos.y < 1.32 && Math.abs(ch.pos.x) > ARENA.halfW - r) {
-    eliminate(ch, 'fence');
-    return;
-  }
-
-  if (grounded) {
-    if (!ch.grounded && ch.isPlayer && ch.vel.y <= 0) {
-      // aterrissagem
-      audio.land();
-      fx.dust(ch.pos, 6);
-    }
-    ch.grounded = true;
-    ch.coyote = P.coyote;
-    ch.dashUsed = false;
-
-    // Pulo bufferizado dispara já no quadro da aterrissagem.
-    if (ch.jumpBuffer > 0 && ch.stun <= 0 && ch.dashTime <= 0) {
-      tryJump(ch);
-    }
-  } else {
-    ch.grounded = false;
-    ch.coyote = Math.max(0, ch.coyote - h);
-  }
-
-  ch.runSpeed = Math.hypot(ch.vel.x, ch.vel.z);
-  if (ch.runSpeed > 0.45) {
-    ch.facing = Math.atan2(-ch.vel.x, -ch.vel.z);
-  }
-
-  if (ch.pos.y < PHYS.killY) {
-    eliminate(ch);
-  }
-}
-
-// Colisão jogador x bots e bot x bot. Separa os corpos e converte o dash em
-// empurrão: quem está em dash tem "peso" e arremessa o outro para o lado.
-// Head Bounce: quem cai de cabeça em outro personagem quica como trampolim
-// (impulsão maior que o pulo e dash aéreo devolvido); quem está embaixo
-// recebe um leve empurrão para baixo.
-function tryHeadBounce(topCh, botCh) {
-  if (!topCh || !botCh || !topCh.alive || !botCh.alive) return false;
-  if (topCh.vel.y >= -1) return false;
-  if (topCh.pos.y <= botCh.pos.y + 0.75 || topCh.pos.y >= botCh.pos.y + 1.25) return false;
-  topCh.vel.y = PHYS.player.jump * 1.15;
-  topCh.grounded = false;
-  topCh.dashUsed = false;
-  botCh.vel.y -= 3;
-  if (topCh.isPlayer) {
-    audio.bounce();
-    fx.burst(
-      _tmpVec.set(
-        (topCh.pos.x + botCh.pos.x) / 2,
-        topCh.pos.y + 0.05,
-        (topCh.pos.z + botCh.pos.z) / 2
-      ),
-      0x2ee6ff,
-      10,
-      { speed: 3, up: 2, life: 0.4, size: 0.1, glow: true }
-    );
-  } else if (player.alive && topCh.pos.distanceTo(player.pos) < 14) {
-    audio.bounce(0.3);
-  }
-  return true;
-}
-
-function resolveCharacterCollisions() {
-  const C = PHYS.collide;
-
-  for (let i = 0; i < characters.length; i++) {
-    const a = characters[i];
-    if (!a.alive) continue;
-
-    for (let j = i + 1; j < characters.length; j++) {
-      const b = characters[j];
-      if (!b.alive) continue;
-      if (Math.abs(b.pos.y - a.pos.y) > 1.05) continue;
-
-      // Soma dos raios reais de cada corpo; C.gap continua sendo a folga.
-      const minDist =
-        (a.isPlayer ? PHYS.player.radius : PHYS.bot.radius) +
-        (b.isPlayer ? PHYS.player.radius : PHYS.bot.radius) +
-        C.gap;
-
-      const dx = b.pos.x - a.pos.x;
-      const dz = b.pos.z - a.pos.z;
-      const d2 = dx * dx + dz * dz;
-
-      // Head Bounce tem alcance horizontal próprio (raios + 0,12): testado
-      // antes da separação normal, que ele substitui neste passo quando pega.
-      const rA = a.isPlayer ? PHYS.player.radius : PHYS.bot.radius;
-      const rB = b.isPlayer ? PHYS.player.radius : PHYS.bot.radius;
-      const bounceReach = rA + rB + 0.12;
-      if (d2 < bounceReach * bounceReach && (tryHeadBounce(a, b) || tryHeadBounce(b, a))) {
-        continue;
-      }
-
-      if (d2 >= minDist * minDist) continue;
-
-      let d = Math.sqrt(d2);
-      let nx;
-      let nz;
-      if (d < 1e-4) {
-        const angle = Math.random() * Math.PI * 2;
-        nx = Math.cos(angle);
-        nz = Math.sin(angle);
-        d = 0;
-      } else {
-        nx = dx / d;
-        nz = dz / d;
-      }
-
-      const overlap = minDist - d;
-      const aDash = a.dashTime > 0;
-      const bDash = b.dashTime > 0;
-      const aShare = aDash && !bDash ? 0.16 : bDash && !aDash ? 0.84 : 0.5;
-      const bShare = 1 - aShare;
-
-      a.pos.x -= nx * overlap * aShare;
-      a.pos.z -= nz * overlap * aShare;
-      b.pos.x += nx * overlap * bShare;
-      b.pos.z += nz * overlap * bShare;
-
-      const impulse = aDash !== bDash ? C.dashImpulse : C.normalImpulse;
-      a.vel.x -= nx * impulse * aShare;
-      a.vel.z -= nz * impulse * aShare;
-      b.vel.x += nx * impulse * bShare;
-      b.vel.z += nz * impulse * bShare;
-
-      if (aDash !== bDash) {
-        const victim = aDash ? b : a;
-        const dasher = aDash ? a : b;
-        victim.vel.y = Math.max(victim.vel.y, 1.6);
-        victim.grounded = false;
-        if (victim.isPlayer || dasher.isPlayer) {
-          state.shake = Math.max(state.shake, 0.2);
-          state.fovKick = Math.max(state.fovKick, 1.2);
-        }
-        if (dasher.isPlayer && dasher.bumpCd <= 0) {
-          dasher.bumpCd = 0.25;
-          audio.bump(0.45);
-        }
-        fx.burst(_tmpVec.set(victim.pos.x, victim.pos.y + 0.6, victim.pos.z), victim.color, 5, {
-          speed: 3.4,
-          up: 3,
-          life: 0.35,
-          size: 0.1,
-          glow: true
-        });
-      }
-    }
-  }
-}
-
-// ───────────────────────────── Bot brain (cérebro Q-learning) ─────────────────────────────
-// O cérebro do bot vive em localStorage (blockdash_bot_brain_v1): pesos por
-// kind de parede e por ação, mais geração e contagem de sucessos. A decisão
-// de ação é sorteada por peso combinado com a skill individual do bot.
-const BOT_BRAIN_KEY = STORAGE.botBrain || 'blockdash_bot_brain_v1';
-const BOT_ACTIONS = ['jump', 'dash', 'dodgeX', 'stayLow'];
-const DEFAULT_ACTION_WEIGHT = 1;
-const MIN_ACTION_WEIGHT = 0.15;
-const MAX_ACTION_WEIGHT = 3.5;
-const NEG_DECAY = 0.25;
-const NEG_REDISTRIBUTE = 0.08;
-const POS_INCREASE = 0.14;
-const POS_PASS_Z = 1.5;
-
-// Kinds do cérebro: os nomes de padrão de onda (wall.name) — low, gap,
-// breakable, spikes, laser, hazardgate, sliding, sweeper, gauntlet são os
-// pedidos; o restante da rotação normal entra junto para nenhum padrão ficar
-// fora do aprendizado. Todo kind nasce com peso 1 nas quatro ações.
-const BRAIN_KINDS = [
-  'low', 'gap', 'breakable', 'spikes', 'laser', 'hazardgate', 'sliding',
-  'sweeper', 'gauntlet', 'highhole', 'double', 'glassgate', 'trampoline',
-  'slalom', 'stairs', 'floatingSpike', 'maze', 'mix', 'solid'
-];
-
-function defaultActionWeights() {
-  const w = {};
-  for (const a of BOT_ACTIONS) w[a] = DEFAULT_ACTION_WEIGHT;
-  return w;
-}
-
-function createDefaultBrain() {
-  const weights = {};
-  for (const kind of BRAIN_KINDS) weights[kind] = defaultActionWeights();
-  return { generation: 0, successCount: 0, weights };
-}
-
-function loadBotBrain() {
-  try {
-    const raw = localStorage.getItem(BOT_BRAIN_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        const brain = createDefaultBrain();
-        if (Number.isFinite(parsed.generation)) brain.generation = parsed.generation;
-        if (Number.isFinite(parsed.successCount)) brain.successCount = parsed.successCount;
-        if (parsed.weights && typeof parsed.weights === 'object') {
-          for (const [kind, saved] of Object.entries(parsed.weights)) {
-            if (!saved || typeof saved !== 'object') continue;
-            const w = defaultActionWeights();
-            for (const a of BOT_ACTIONS) {
-              if (Number.isFinite(saved[a])) {
-                w[a] = Math.max(MIN_ACTION_WEIGHT, Math.min(MAX_ACTION_WEIGHT, saved[a]));
-              }
-            }
-            brain.weights[kind] = w;
-          }
-        }
-        return brain;
-      }
-    }
-  } catch {
-    /* storage indisponível: cérebro padrão */
-  }
-  return createDefaultBrain();
-}
-
-let botBrain = loadBotBrain();
-
-function brainKindWeights(kind) {
-  if (!botBrain.weights[kind]) {
-    const w = {};
-    for (const a of BOT_ACTIONS) w[a] = DEFAULT_ACTION_WEIGHT;
-    botBrain.weights[kind] = w;
-  }
-  // Garante as quatro ações mesmo em cérebro carregado de um formato antigo.
-  const w = botBrain.weights[kind];
-  for (const a of BOT_ACTIONS) {
-    if (typeof w[a] !== 'number') w[a] = DEFAULT_ACTION_WEIGHT;
-  }
-  return w;
-}
-
-function brainActionWeight(kind, action) {
-  const w = brainKindWeights(kind);
-  return typeof w[action] === 'number' ? w[action] : DEFAULT_ACTION_WEIGHT;
-}
-
-function setBrainActionWeight(kind, action, value) {
-  const w = brainKindWeights(kind);
-  w[action] = Math.max(MIN_ACTION_WEIGHT, Math.min(MAX_ACTION_WEIGHT, value));
-}
-
-// A ação da decisão pesa menos; as alternativas ganham +0.08 (redistribuição).
-function penalizeBotAction(kind, action) {
-  const w = brainKindWeights(kind);
-  for (const a of BOT_ACTIONS) {
-    const cur = typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
-    if (a === action) {
-      w[a] = Math.max(MIN_ACTION_WEIGHT, cur - NEG_DECAY);
-    } else {
-      w[a] = Math.min(MAX_ACTION_WEIGHT, cur + NEG_REDISTRIBUTE);
-    }
-  }
-  botBrain.generation++;
-  scheduleBotBrainSave();
-}
-
-// A decisão anterior vale mais; clamp no topo.
-function rewardBotAction(kind, action) {
-  setBrainActionWeight(kind, action, brainActionWeight(kind, action) + POS_INCREASE);
-  botBrain.successCount++;
-  scheduleBotBrainSave();
-}
-
-// Escolha da ação: combina os pesos do cérebro com a skill do bot sobre o
-// conjunto viável para a ameaça da vez (mascaramento por física). Com
-// probabilidade igual à skill, o bot explora o cérebro e pega a ação viável
-// de maior peso; fora isso, sorteia proporcional ao peso. Veterano quase
-// sempre faz o que o cérebro já aprendeu; novato explora mais — e o reforço
-// (positivo ou negativo) é que move os pesos.
-function selectBotAction(bot, kind, feasible = BOT_ACTIONS) {
-  const options = feasible.filter((a) => BOT_ACTIONS.includes(a));
-  const pool = options.length ? options : BOT_ACTIONS;
-  const w = brainKindWeights(kind);
-  const skill = Math.max(0, Math.min(1, Number(bot.skill) || 0));
-
-  if (Math.random() < skill) {
-    let best = -Infinity;
-    for (const a of pool) {
-      const value = typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
-      if (value > best) best = value;
-    }
-    const winners = pool.filter(
-      (a) => (typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT) === best
-    );
-    return winners[Math.floor(Math.random() * winners.length)];
-  }
-
-  let total = 0;
-  for (const a of pool) total += typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
-  if (total <= 0) return pool[0];
-  let r = Math.random() * total;
-  for (const a of pool) {
-    r -= typeof w[a] === 'number' ? w[a] : DEFAULT_ACTION_WEIGHT;
-    if (r < 0) return a;
-  }
-  return pool[pool.length - 1];
-}
-
-// Reforço negativo atribuído à última decisão: penaliza a ação salva e limpa
-// a decisão para o mesmo erro não contar duas vezes (espinho → eliminação).
-// Se `wallId` for informado, só penaliza quando a decisão era para aquela
-// parede — espinho de uma parede não pode queimar crédito de outra.
-function penalizeLastDecision(bot, wallId = null) {
-  const ld = bot ? bot.lastDecision : null;
-  if (!ld) return false;
-  if (wallId != null && ld.wallId != null && ld.wallId !== wallId) return false;
-  penalizeBotAction(ld.kind || 'solid', ld.action || 'stayLow');
-  bot.lastDecision = null;
-  return true;
-}
-
-// Reforço positivo O(1): a decisão guarda a referência direta da parede
-// (wallRef), então conferir a passagem é uma leitura, não uma varredura pelo
-// array walls a cada sub-step de cada bot. Parede já descartada sai da cena
-// (disposeWall remove o grupo), e aí não há o que recompensar.
-function reinforcePassedWalls(bot) {
-  if (!bot || bot.isPlayer) return;
-  const ld = bot.lastDecision;
-  if (!ld || ld.wallId == null) return;
-  const wall = ld.wallRef;
-  if (!wall || !wall.group || !wall.group.parent) return;
-  if (wall.group.position.z > bot.pos.z + POS_PASS_Z) {
-    rewardBotAction(ld.kind || 'solid', ld.action || 'stayLow');
-    bot.lastDecision = null;
-  }
-}
-
-// Persistência com debounce (~2 s) para não custar FPS no loop; o fim da
-// partida chama saveBotBrain diretamente.
-let botBrainSaveTimer = null;
-function scheduleBotBrainSave() {
-  if (botBrainSaveTimer) clearTimeout(botBrainSaveTimer);
-  botBrainSaveTimer = setTimeout(saveBotBrain, 2000);
-}
-function saveBotBrain() {
-  botBrainSaveTimer = null;
-  try {
-    localStorage.setItem(BOT_BRAIN_KEY, JSON.stringify(botBrain));
-  } catch {
-    /* sem storage: o cérebro vale só para a sessão */
-  }
-}
-
-function resetBotBrain() {
-  botBrain = createDefaultBrain();
-  for (const bot of bots) bot.lastDecision = null;
-  saveBotBrain();
-  updateHud();
-}
-
-// ───────────────────────────── IA dos bots ─────────────────────────────
-function findSafeX(px, pz, r, bot) {
-  let bestX = px;
-  let bestScore = Infinity;
-
-  for (let x = -ARENA.halfW + 0.75; x <= ARENA.halfW - 0.75; x += 0.55) {
-    let blocked = false;
-    for (const wall of walls) {
-      const wz = wall.group.position.z;
-      if (wz > pz + 2.5 || wz < pz - 8) continue;
-      for (const b of wall.boxes) {
-        if (b.broken || b.laser) continue;
-        if (b.hazard) {
-          // Espinho é sempre evitado na escolha de faixa quando existe vão
-          // livre; o pulo fica como plano B para quem escolheu mal.
-          const hTop = b.y + b.h / 2;
-          if (hTop > 0.5 && Math.abs(x - b.x) < b.w / 2 + r + 0.1) {
-            blocked = true;
-            break;
-          }
-          continue;
-        }
-        if (b.breakable) {
-          // Bloco dourado é passável para quem confia no dash; bots fracos
-          // tratam como parede e, em onda rápida, às vezes esquecem de quebrar.
-          const canBreak = bot.dashSkill >= 0.34 && !(wall.speed > 18 && bot.dashSkill < 0.62);
-          if (!canBreak) {
-            blocked = true;
-            break;
-          }
-          continue;
-        }
-        // Pad de impulso: passagem válida. O próprio contato lança o bot acima
-        // da parede alta que vem atrás.
-        if (b.bounce) continue;
-        const top = b.y + b.h / 2;
-        if (top < 1.1) continue;
-        if (Math.abs(x - b.x) < b.w / 2 + r + 0.12) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) break;
-    }
-    if (blocked) continue;
-
-    const score = Math.abs(x - px) + Math.abs(x - bot.preferredX) * 0.22;
-    if (score < bestScore) {
-      bestScore = score;
-      bestX = x;
-    }
-  }
-
-  // Erro natural: bot com pouca perícia escolhe um vão pior.
-  if (Math.random() > bot.skill) {
-    bestX += (Math.random() * 2 - 1) * 1.6;
-    bestX = Math.max(-ARENA.halfW + 0.75, Math.min(ARENA.halfW - 0.75, bestX));
-  }
-  return bestX;
-}
-
-function decideBot(bot, dec) {
-  dec.mx = 0;
-  dec.mz = 0;
-  dec.jump = false;
-  dec.dash = false;
-  dec.dx = 0;
-  dec.dz = -1;
-
-  const px = bot.pos.x;
-  const pz = bot.pos.z;
-  const r = PHYS.bot.radius + 0.1;
-
-  let threat = null;
-  let threatGap = Infinity;
-
-  for (const wall of walls) {
-    const wz = wall.group.position.z;
-    if (wz > pz + 2.5 || wz < pz - 12) continue;
-    for (const b of wall.boxes) {
-      if (b.broken) continue;
-      if (Math.abs(px - b.x) > b.w / 2 + r + 0.5) continue;
-      const bz = wz + b.z;
-      const gap = pz - (bz + b.d / 2);
-      if (gap < -2.0 || gap > 9) continue;
-      if (gap < threatGap) {
-        threatGap = gap;
-        threat = { b, bz, wall };
-      }
-    }
-  }
-
-  // Cérebro: a ação sai por seleção ponderada pelos pesos do padrão da parede
-  // (wall.name) combinada com a skill, restrita ao que a física da ameaça
-  // permite agora — pulo só com o topo alcançável, dash só em bloco quebrável
-  // ou no vão aéreo, dodgeX só quando existe faixa segura, stayLow quando dá
-  // para passar por baixo (ou quando nada mais é viável). A decisão fica salva
-  // para o reforço: penaliza no espinho/eliminação, recompensa quando a parede
-  // passa. Sem ameaça, a decisão pendente não é apagada — quem passou foi a
-  // última parede, não uma nova.
-  const safeX = threat ? findSafeX(px, pz, r, bot) : px;
-  let action = 'stayLow';
-  if (threat) {
-    const tb = threat.b;
-    const tTop = tb.y + tb.h / 2;
-    const tLaserBottom = tb.laser ? tb.y - tb.h / 2 : Infinity;
-    const feasible = [];
-    if (
-      !tb.bounce &&
-      bot.grounded &&
-      (tTop <= 1.25 || (tb.laser && tLaserBottom <= 1.15) || tb.kind === 'holeBottom')
-    ) {
-      feasible.push('jump');
-    }
-    if (bot.dashCd <= 0 && (tb.breakable || (tb.kind === 'holeBottom' && !bot.grounded))) {
-      feasible.push('dash');
-    }
-    if (Math.abs(safeX - px) > 0.35) feasible.push('dodgeX');
-    if ((tb.laser && tLaserBottom > 1.15) || feasible.length === 0) feasible.push('stayLow');
-
-    const kind = threat.wall.name || tb.kind || 'solid';
-    action = selectBotAction(bot, kind, feasible);
-    bot.lastDecision = { kind, action, wallId: threat.wall.id, wallRef: threat.wall };
-  }
-
-  const zHome = 1.5 + (bot.index % 5) * 1.5;
-  if (!threat || threatGap > 4.5) {
-    if (pz > zHome + 1) dec.mz = -1;
-    else if (pz < zHome - 2.5) dec.mz = 0.6;
-  } else if (pz > ARENA.halfL - 4) {
-    // Perto da borda traseira só resta correr para dentro da arena.
-    dec.mz = -1;
-  } else {
-    // Com ameaça à vista, segura a posição: andar contra a parede dobra a
-    // velocidade de aproximação e estraga o tempo do pulo.
-    dec.mz = 0;
-  }
-
-  dec.mx = Math.max(-1, Math.min(1, (safeX - px) * 1.8));
-
-  if (!threat) return;
-
-  const b = threat.b;
-  if (b.laser) {
-    // Laser oscilante: usa a altura atual da caixa. Se o fundo já passou da
-    // altura do corpo (~1.15), passa por baixo de pé; se está baixo, a ação
-    // sorteada do cérebro decide o pulo.
-    const laserBottom = b.y - b.h / 2;
-    if (laserBottom > 1.15) return;
-    if (threatGap < 2.5 && threatGap > -0.5 && bot.grounded && action === 'jump') {
-      dec.jump = true;
-    }
-    return;
-  }
-
-  if (b.kind === 'holeBottom') {
-    if (threatGap < 3.9 && threatGap > 1.2 && bot.grounded && action === 'jump') {
-      dec.jump = true;
-    } else if (!bot.grounded && bot.dashCd <= 0 && threatGap < 1.1 && action === 'dash') {
-      dec.dash = true;
-      dec.dx = 0;
-      dec.dz = -1;
-    }
-    return;
-  }
-
-  if (b.breakable) {
-    if (threatGap < 2.9 && threatGap > -0.1 && bot.dashCd <= 0 && action === 'dash') {
-      dec.dash = true;
-      dec.dx = 0;
-      dec.dz = -1;
-    }
-    return;
-  }
-
-  if (b.hazard) {
-    const top = b.y + b.h / 2;
-    // Espinho baixo se pula; o ponto do pulo vem do tempo de subida até
-    // passar da altura do bloco, não de um número fixo. Espinho alto é
-    // parede: só resta trocar de faixa (tratado em findSafeX).
-    if (top <= 1.25) {
-      // Janela útil do pulo: subir até passar da altura do espinho antes do
-      // contato. O 1.0 de folga cobre a latência de reação do bot.
-      const lead = 0.11 * threat.wall.speed + 1.0;
-      const jitter = bot.jumpError * (Math.random() * 2 - 1);
-      if (threatGap < lead + jitter && threatGap > -0.15 && bot.grounded && action === 'jump') {
-        dec.jump = true;
-      }
-    }
-    return;
-  }
-
-  // Pad de impulso: o contato já lança o bot; pular antes dele só tira o corpo
-  // de cima do pad e deixa a parede alta atrás intacta. A faixa fica onde está.
-  if (b.bounce) return;
-
-  const top = b.y + b.h / 2;
-  if (top <= 1.2) {
-    const lead = 2.5 + bot.jumpError * (Math.random() * 2 - 1);
-    if (threatGap < lead && threatGap > -0.4 && bot.grounded && action === 'jump') {
-      dec.jump = true;
-    }
-  }
-}
-
-function botIntent(bot, h) {
-  bot.aiTimer -= h;
-  if (bot.aiTimer <= 0) {
-    bot.aiTimer = bot.reaction * (0.75 + Math.random() * 0.55);
-    decideBot(bot, bot.dec);
-  }
-  reinforcePassedWalls(bot);
-  return bot.dec;
-}
 
 // ───────────────────────────── Spawner ─────────────────────────────
 function triggerWaveFlash() {
@@ -2184,12 +1208,17 @@ function triggerWaveFlash() {
 // Slots: 0 = host, 1..N = clientes na ordem de entrada, resto = bots.
 let hostRng = null;
 let clientRng = null;
+// Último padrão sorteado em cada lado: entra no pickPattern (nunca repetir o
+// mesmo padrão em sequência) e precisa bater entre host e cliente para o
+// replay do PRNG online ficar em fase.
+let lastHostPattern = null;
+let lastClientPattern = null;
+let demoLastPattern = null;
 let netSpawnSeq = 0;
 let netSnapSeq = 0;
 let netClientStateSeq = 0;
 let netLastSnapSeq = -1;
 let netSendAcc = 0;
-let applyingRemoteBreak = false;
 const clientSlotChars = new Map(); // client: slot remoto -> bean do bot local
 
 // Sala online é 100% humana: este conjunto (montado no início da partida)
@@ -2732,7 +1761,7 @@ function stepBot(bot, index, h) {
     interpolateRemoteChar(bot, h);
     return;
   }
-  simulateCharacter(bot, h, botIntent(bot, h));
+  physics.simulateCharacter(bot, h, botAI.botIntent(bot, h));
 }
 
 function applyRemoteBreak(wallSeq, boxIndex) {
@@ -2740,11 +1769,11 @@ function applyRemoteBreak(wallSeq, boxIndex) {
   if (!wall) return false;
   const b = wall.boxes[boxIndex];
   if (!b || b.broken) return false;
-  applyingRemoteBreak = true;
+  netFlags.applyingRemoteBreak = true;
   try {
-    breakBox(wall, b, null);
+    physics.breakBox(wall, b, null);
   } finally {
-    applyingRemoteBreak = false;
+    netFlags.applyingRemoteBreak = false;
   }
   return true;
 }
@@ -2830,7 +1859,16 @@ function onNetSnap(msg) {
 
 function onNetSpawn(msg) {
   if (net.role !== 'client') return;
-  if (!clientRng) clientRng = createSeededRng(0);
+  // O PRNG do cliente só existe depois do 'start' (onNetStart). Sem ele não há
+  // layout para reconstruir: descarta o spawn em vez de semear com zero (o que
+  // desincronizava o PRNG e todas as paredes seguintes).
+  if (!clientRng) return;
+  // Replay do sorteio do host: o host chama pickPattern(wave, hostRng, last) e
+  // buildPattern(name, wave, hostRng). pickPattern é determinístico para o
+  // mesmo PRNG + mesmo lastPattern, então o cliente consome a mesma quantidade
+  // de sorteios e reconstrói caixas idênticas com o nome que veio no pacote.
+  pickPattern(msg.wave, clientRng, lastClientPattern);
+  lastClientPattern = msg.name;
   const data = buildPattern(msg.name, msg.wave, clientRng);
   const wall = createWall(data, msg.speed);
   wall.netSeq = msg.seq;
@@ -2864,6 +1902,7 @@ function startOnlineMatch() {
 function onNetStart(msg) {
   if (net.role !== 'client') return;
   clientRng = createSeededRng(msg.seed >>> 0);
+  lastClientPattern = null;
   clientHumanSlots.clear();
   if (Array.isArray(msg.humans)) {
     for (const slot of msg.humans) clientHumanSlots.add(slot);
@@ -2963,15 +2002,14 @@ function refreshLobbyUI(info) {
 }
 
 function spawnPattern() {
-  const name = pickPattern(state.wave, Math.random);
   const spawnWave = state.wave;
-  // Host online: layout sai do PRNG semeado da partida — o cliente reconstrói
-  // caixas idênticas ecoando a mesma sequência no próprio PRNG.
-  const data = buildPattern(
-    name,
-    spawnWave,
-    net.role === 'host' && hostRng ? hostRng : Math.random
-  );
+  // Host online: o MESMO PRNG semeado alimenta o sorteio do padrão e o layout;
+  // o cliente repete os dois sorteios na mesma ordem (onNetSpawn), mantendo as
+  // caixas idênticas nas duas pontas.
+  const rng = net.role === 'host' && hostRng ? hostRng : Math.random;
+  const name = pickPattern(spawnWave, rng, lastHostPattern);
+  lastHostPattern = name;
+  const data = buildPattern(name, spawnWave, rng);
   const pace = wavePace(state.wave);
   const base = Math.min(
     WAVE.maxSpeed,
@@ -3151,20 +2189,20 @@ function playerSpace() {
   // pulo sai no mesmo quadro da aterrissagem.
   player.jumpBuffer = PHYS.player.jumpBuffer;
   if (player.grounded || player.coyote > 0) {
-    tryJump(player);
+    physics.tryJump(player);
     return;
   }
   // Prestes a aterrissar: prioriza o pulo bufferizado em vez de gastar o dash.
   if (predictedGroundTime(player) <= PHYS.player.jumpBuffer) return;
   const d = moveDir();
-  tryDash(player, d.mx, d.mz);
+  physics.tryDash(player, d.mx, d.mz);
 }
 
 function playerDashKey() {
   if (state.mode !== 'playing' || !player.alive) return;
   audio.init();
   const d = moveDir();
-  tryDash(player, d.mx, d.mz);
+  physics.tryDash(player, d.mx, d.mz);
 }
 
 function toggleMute() {
@@ -3450,6 +2488,10 @@ function resetGame() {
   state.deaths.length = 0;
   state.breakCombo = 0;
   state.comboTimer = 0;
+  // Nova partida: histórico de padrões zera nas duas pontas para o replay do
+  // PRNG online começar em fase (pickPattern usa o último padrão sorteado).
+  lastHostPattern = null;
+  lastClientPattern = null;
   if (ui.killFeed) ui.killFeed.textContent = '';
   ui.flash.classList.remove('pulse');
 
@@ -3540,6 +2582,7 @@ function resetDemo() {
   demo.spawnIndex = 0;
   demo.wave = 1;
   demo.clock = 0;
+  demoLastPattern = null;
 
   placeCharacter(player, 0, 0);
   player.skill = 1;
@@ -3558,7 +2601,8 @@ function resetDemo() {
 
 function demoSpawn() {
   const wave = demo.wave;
-  const name = pickPattern(wave, Math.random);
+  const name = pickPattern(wave, Math.random, demoLastPattern);
+  demoLastPattern = name;
   const data = buildPattern(name, wave, Math.random);
   const base =
     Math.min(WAVE.maxSpeed, WAVE.baseSpeed + (wave - 1) * WAVE.speedPerWave) * DEMO.speedScale;
@@ -3579,13 +2623,13 @@ function menuUpdate(h) {
 
   for (const bot of bots) {
     if (bot.alive) {
-      const intent = botIntent(bot, h);
+      const intent = botAI.botIntent(bot, h);
       // Mesmo entra-e-sai da partida, preso na faixa de trás do menu.
       const home = demoHomeZ(bot);
       if (bot.pos.z > home + 1) intent.mz = -1;
       else if (bot.pos.z < home - 2.6) intent.mz = 0.6;
 
-      simulateCharacter(bot, h, intent);
+      physics.simulateCharacter(bot, h, intent);
 
       // Parede invisível: nada cruza a frente do bean do menu.
       if (bot.pos.z > DEMO.zFloor) {
@@ -3603,7 +2647,7 @@ function menuUpdate(h) {
     }
   }
 
-  resolveCharacterCollisions();
+  physics.resolveCharacterCollisions();
 
   for (let i = walls.length - 1; i >= 0; i--) {
     const wall = walls[i];
@@ -3628,7 +2672,7 @@ function showDead() {
   state.spectateSlot = -1;
   state.spectatePending = false;
   saveBest();
-  saveBotBrain();
+  botAI.saveBotBrain();
   ui.deadReason.textContent = state.deadReason;
   ui.deadWave.textContent = String(state.wave);
   ui.deadTime.textContent = fmt(state.time);
@@ -3643,7 +2687,7 @@ function showWin() {
   state.spectateSlot = -1;
   state.spectatePending = false;
   saveBest();
-  saveBotBrain();
+  botAI.saveBotBrain();
   audio.victory();
   ui.winWave.textContent = String(state.wave);
   ui.winTime.textContent = fmt(state.time);
@@ -3816,7 +2860,7 @@ document.getElementById('btn-endless').addEventListener('click', continueEndless
 document.getElementById('btn-again').addEventListener('click', onAgainClick);
 document.getElementById('btn-retry').addEventListener('click', onAgainClick);
 document.getElementById('btn-quality').addEventListener('click', cycleQuality);
-if (ui.btnBotReset) ui.btnBotReset.addEventListener('click', resetBotBrain);
+if (ui.btnBotReset) ui.btnBotReset.addEventListener('click', () => botAI.resetBotBrain());
 
 // ───────────────────────────── Passo fixo ─────────────────────────────
 // Blocos móveis: posição derivada do tempo de simulação, não acumulada. A
@@ -3861,11 +2905,11 @@ function fixedUpdate(h) {
 
     updateMovingBoxes();
 
-    simulateCharacter(player, h, state.autoplay ? botIntent(player, h) : playerIntent());
+    physics.simulateCharacter(player, h, state.autoplay ? botAI.botIntent(player, h) : playerIntent());
 
     for (let bi = 0; bi < bots.length; bi++) stepBot(bots[bi], bi, h);
 
-    resolveCharacterCollisions();
+    physics.resolveCharacterCollisions();
     resolveRemoteOverlaps();
     if (stepSpectator()) return;
 
@@ -3878,7 +2922,7 @@ function fixedUpdate(h) {
     updateMovingBoxes();
     updateDead(player, h);
     for (let bi = 0; bi < bots.length; bi++) stepBot(bots[bi], bi, h);
-    resolveCharacterCollisions();
+    physics.resolveCharacterCollisions();
     resolveRemoteOverlaps();
     state.deadTimer -= h;
     if (state.deadTimer <= 0) {
@@ -3938,6 +2982,7 @@ function updateVisuals(dt) {
     });
 
     bean.shadow.position.set(ch.pos.x, 0.02, ch.pos.z);
+    if (bean.dashRing) bean.dashRing.position.set(ch.pos.x, 0.03, ch.pos.z);
     syncShadow(bean, Math.max(0, ch.pos.y));
     bean.shadow.visible =
       ch.alive &&
@@ -4159,9 +3204,13 @@ window.BlockDash = {
   enterImmersiveMode,
   togglePause,
   getBotBrain() {
-    return JSON.parse(JSON.stringify(botBrain));
+    return JSON.parse(JSON.stringify(botAI.getBrain()));
   },
-  resetBotBrain,
+  resetBotBrain() {
+    botAI.resetBotBrain();
+  },
+  botAI,
+  physics,
   syncRotationPause,
   mediaGate,
   rotationState() {
@@ -4173,14 +3222,15 @@ window.BlockDash = {
     };
   },
   spawnPattern,
-  tryJump,
-  tryDash,
+  tryJump: physics.tryJump,
+  tryDash: physics.tryDash,
   playerSpace,
-  simulateCharacter,
-  resolveCharacterCollisions,
-  breakBox,
+  simulateCharacter: physics.simulateCharacter,
+  resolveCharacterCollisions: physics.resolveCharacterCollisions,
+  breakBox: physics.breakBox,
+  tryHeadBounce: physics.tryHeadBounce,
   eliminate,
-  hitHazard,
+  hitHazard: physics.hitHazard,
   fx,
   pickPattern,
   buildPattern,

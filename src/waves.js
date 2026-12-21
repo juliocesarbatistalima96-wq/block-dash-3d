@@ -66,7 +66,11 @@ export function createSeededRng(seed) {
   };
 }
 
-export function pickPattern(wave, rng = Math.random) {
+// Padrões pesados: dois deles em sequência imediata é repetição injusta
+// (gauntlet → maze → tunnel empilham dash/quebra sem respiro).
+const HEAVY_PATTERNS = new Set(['gauntlet', 'maze', 'tunnel']);
+
+export function pickPattern(wave, rng = Math.random, lastPattern = null) {
   const pool = [];
   const add = (name, weight) => {
     for (let i = 0; i < weight; i++) pool.push(name);
@@ -102,7 +106,20 @@ export function pickPattern(wave, rng = Math.random) {
   if (wave >= 6) add('sweeper', 2);
   if (wave >= 7) add('gauntlet', 2);
 
-  return pool[Math.floor(rng() * pool.length)];
+  // Repetição injusta: nunca o mesmo padrão duas vezes seguidas e nunca dois
+  // pesados (gauntlet/maze/tunnel) colados. O retry consome o MESMO número de
+  // sorteios no host e no cliente online — o PRNG semeado continua em fase.
+  const unfair = (name) =>
+    name === lastPattern || (HEAVY_PATTERNS.has(name) && HEAVY_PATTERNS.has(lastPattern));
+  const draw = () => pool[Math.floor(rng() * pool.length)];
+
+  let name = draw();
+  for (let tries = 0; tries < 8 && unfair(name); tries++) name = draw();
+  if (unfair(name)) {
+    const alt = pool.find((n) => !unfair(n));
+    if (alt) name = alt;
+  }
+  return name;
 }
 
 export function buildPattern(name, wave, rng = Math.random) {

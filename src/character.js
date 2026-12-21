@@ -591,6 +591,24 @@ export function createBean(color, isPlayer = false) {
   shadow.position.y = 0.02;
   shadow.renderOrder = 2;
 
+  // Anel fino de "dash pronto" nos pés do jogador local. Vive fora do grupo
+  // (como a sombra) para ficar no chão mesmo com o bean no ar.
+  let dashRing = null;
+  let dashRingMat = null;
+  if (isPlayer) {
+    dashRingMat = new THREE.MeshBasicMaterial({
+      color: 0x2ee6ff,
+      transparent: true,
+      opacity: 0.7,
+      depthWrite: false
+    });
+    dashRing = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.022, 8, 40), dashRingMat);
+    dashRing.rotation.x = -Math.PI / 2;
+    dashRing.position.y = 0.03;
+    dashRing.renderOrder = 3;
+    dashRing.visible = false;
+  }
+
   const bean = {
     group,
     upper,
@@ -618,6 +636,8 @@ export function createBean(color, isPlayer = false) {
     crownMesh: hats.crown,
     shadow,
     shadowMat,
+    dashRing,
+    dashRingMat,
     phase: Math.random() * Math.PI * 2,
     isPlayer,
     skinId: null,
@@ -637,6 +657,17 @@ export function updateBean(bean, dt, opts) {
   // cooldown ou depois de gastar o dash aéreo. Também vale para o corpo morto.
   bean.beltReady = dashReady && alive;
   bean.beltMat.color.copy(bean.beltReady ? bean.beltReadyColor : bean.beltCooldownColor);
+
+  // Anel de dash pronto: pulso suave em ciano nos pés; invisível no cooldown.
+  if (bean.dashRing) {
+    const ringOn = dashReady && alive;
+    bean.dashRing.visible = ringOn;
+    if (ringOn) {
+      const ringPulse = Math.sin(t * 6 + bean.phase);
+      bean.dashRing.scale.setScalar(1 + ringPulse * 0.07);
+      bean.dashRingMat.opacity = 0.55 + ringPulse * 0.22;
+    }
+  }
 
   bean.stars.visible = alive && stunned;
   if (bean.stars.visible) {
