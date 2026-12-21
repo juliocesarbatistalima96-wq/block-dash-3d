@@ -63,8 +63,40 @@ function emitStatus(text) {
   if (net.handlers.onStatus) net.handlers.onStatus(text);
 }
 
-function sendSafe(conn, msg) {
+// Canal aberto de verdade: `conn.open` sozinho pode ficar true num
+// DataConnection cujo DataChannel já fechou ou nunca abriu; o readyState do
+// DataChannel é a fonte final.
+function connIsOpen(conn) {
   if (!conn || !conn.open) return false;
+  const dc = conn.dataChannel;
+  if (dc && dc.readyState && dc.readyState !== 'open') return false;
+  return true;
+}
+
+// Canal 'pos' que não abre em POS_OPEN_TIMEOUT ms é fechado e limpo: sem isso
+// `net.posConn` (cliente) ou `net.posConns` (host) ficaria preso num canal
+// morto que nunca dispara close, e o fallback pelo canal de eventos só
+// chegaria quando o sendSafe falhasse.
+const POS_OPEN_TIMEOUT = 5000;
+
+function clearOpenTimer(conn) {
+  if (!conn || !conn.__posOpenTimer) return;
+  clearTimeout(conn.__posOpenTimer);
+  conn.__posOpenTimer = 0;
+}
+
+function armPosOpenTimeout(conn, onExpire) {
+  clearOpenTimer(conn);
+  conn.__posOpenTimer = setTimeout(() => {
+    conn.__posOpenTimer = 0;
+    if (connIsOpen(conn)) return;
+    if (onExpire) onExpire();
+    try { conn.close(); } catch { /* já fechada */ }
+  }, POS_OPEN_TIMEOUT);
+}
+
+function sendSafe(conn, msg) {
+  if (!connIsOpen(conn)) return false;
   try {
     conn.send(msg);
     return true;
@@ -106,9 +138,18 @@ function handleHostConn(conn) {
     /* conexão caída é tratada no close */
   });
 
+  if (isPos) {
+    // Canal de posição do host: se não abrir no prazo, fecha e some (o
+    // snapshot cai para o canal de eventos, que é indexado por conns).
+    armPosOpenTimeout(conn, () => {
+      if (net.posConns.get(peerId) === conn) net.posConns.delete(peerId);
+    });
+  }
+
   conn.on('open', () => {
     if (net.role !== 'host' || !net.peer) return;
     if (isPos) {
+      clearOpenTimer(conn);
       net.posConns.set(peerId, conn);
       return;
     }
@@ -134,8 +175,9 @@ function handleHostConn(conn) {
   });
 
   conn.on('close', () => {
+    clearOpenTimer(conn);
     if (isPos) {
-      net.posConns.delete(peerId);
+      if (net.posConns.get(peerId) === conn) net.posConns.delete(peerId);
       return;
     }
     const slot = net.slotByPeer.get(peerId);
@@ -278,12 +320,22 @@ function wireClientConn(conn, isPos) {
   conn.on('error', () => {
     /* queda real chega no close */
   });
+  if (isPos) {
+    // Se o canal 'pos' não abrir no prazo, solta a referência e fecha: o
+    // estado/snapshot do cliente passa a usar o canal de eventos via
+    // connIsOpen, sem ficar preso num canal 'connecting' para sempre.
+    armPosOpenTimeout(conn, () => {
+      if (net.posConn === conn) net.posConn = null;
+    });
+  }
   conn.on('open', () => {
+    clearOpenTimer(conn);
     if (net.role !== 'client') return;
     if (!isPos) sendSafe(conn, { type: 'hello', skin: net.localSkin() });
   });
   conn.on('data', (msg) => handleClientMessage(msg));
   conn.on('close', () => {
+    clearOpenTimer(conn);
     if (net.role !== 'client') return;
     if (isPos) {
       // Canal de posições caiu: o de eventos segue carregando estado/snapshot.
@@ -367,8 +419,9 @@ export function netSendToHost(msg) {
 }
 
 export function netSendStateToHost(msg) {
-  // Posição vai pelo canal descartável; sem ele, pelo de eventos mesmo.
-  if (net.posConn && net.posConn.open && sendSafe(net.posConn, msg)) return true;
+  // Posição vai pelo canal descartável; sem ele (ou com o canal ainda em
+  // 'connecting' / já morto), pelo de eventos mesmo.
+  if (connIsOpen(net.posConn) && sendSafe(net.posConn, msg)) return true;
   return sendSafe(net.eventConn, msg);
 }
 
@@ -382,7 +435,12 @@ export function netBroadcast(msg, exceptPeerId = null) {
 export function netBroadcastSnap(msg) {
   for (const peerId of net.slotByPeer.keys()) {
     const pos = net.posConns.get(peerId);
-    if (pos && pos.open && sendSafe(pos, msg)) continue;
+    if (pos) {
+      if (connIsOpen(pos) && sendSafe(pos, msg)) continue;
+      // Entrada morta (nunca abriu ou fechou sem close): poda e cai pro canal
+      // de eventos, que sempre carrega o snapshot.
+      if (!connIsOpen(pos)) net.posConns.delete(peerId);
+    }
     sendSafe(net.conns.get(peerId), msg);
   }
 }
@@ -398,6 +456,10 @@ export function netHumanSlots() {
 export function netLeave(silent = false) {
   if (net.handlers.onLeave) net.handlers.onLeave();
   const peer = net.peer;
+  // Cancela timeouts de abertura pendentes antes de soltar as referências.
+  if (net.posConn) clearOpenTimer(net.posConn);
+  if (net.eventConn) clearOpenTimer(net.eventConn);
+  for (const conn of net.posConns.values()) clearOpenTimer(conn);
   net.role = 'offline';
   net.peer = null;
   net.code = '';

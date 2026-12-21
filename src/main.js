@@ -787,12 +787,12 @@ function applyQuality(id, { persist = true } = {}) {
   const dir = arenaRefs.dir;
   if (dir) {
     dir.castShadow = shadowsOn;
-    if (shadowsOn) {
-      dir.shadow.mapSize.set(q.shadowSize, q.shadowSize);
-      if (dir.shadow.map) {
-        dir.shadow.map.dispose();
-        dir.shadow.map = null;
-      }
+    if (shadowsOn) dir.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+    // Qualquer troca de perfil descarta o shadow map atual (inclusive ao
+    // desligar sombras): o Three recria no próximo render no tamanho novo.
+    if (dir.shadow.map) {
+      dir.shadow.map.dispose();
+      dir.shadow.map = null;
     }
   }
 
@@ -1219,6 +1219,10 @@ let netSnapSeq = 0;
 let netClientStateSeq = 0;
 let netLastSnapSeq = -1;
 let netSendAcc = 0;
+// Cliente: relógio de simulação do host recebido nos snapshots (msg.t).
+// `at` é o performance.now() da chegada para extrapolar o alvo entre pacotes
+// de 30 Hz; `active` só liga quando o primeiro snapshot com t chega.
+const netClock = { active: false, target: 0, at: 0 };
 const clientSlotChars = new Map(); // client: slot remoto -> bean do bot local
 
 // Sala online é 100% humana: este conjunto (montado no início da partida)
@@ -1358,10 +1362,16 @@ const clientHumanSlots = new Set();
 function clearNameTag(ch) {
   if (!ch || !ch.netTag) return;
   const sprite = ch.netTag;
-  ch.bean.group.remove(sprite);
-  if (sprite.material) {
-    if (sprite.material.map) sprite.material.map.dispose();
-    sprite.material.dispose();
+  if (sprite.parent) sprite.parent.remove(sprite);
+  else if (ch.bean && ch.bean.group) ch.bean.group.remove(sprite);
+  const mat = sprite.material;
+  if (mat) {
+    const tex = mat.map;
+    // Solta as referências antes do dispose: a textura do canvas e o
+    // SpriteMaterial são donos únicos da tag e não podem sobrar no descarte.
+    mat.map = null;
+    if (tex) tex.dispose();
+    mat.dispose();
   }
   ch.netTag = null;
   ch.netTagText = null;
@@ -1846,6 +1856,14 @@ function onNetSnap(msg) {
     if (msg.seq <= netLastSnapSeq) return; // snapshot velho: descarta
     netLastSnapSeq = msg.seq;
   }
+  // Relógio do host: blocos móveis (sliding/sweeper) usam sin(state.time * speed)
+  // nos dois lados, então o cliente precisa acompanhar o tempo do host. O
+  // fixedUpdate converge suavemente para este alvo extrapolado.
+  if (Number.isFinite(msg.t)) {
+    netClock.target = msg.t;
+    netClock.at = performance.now();
+    netClock.active = true;
+  }
   for (const e of msg.p || []) {
     if (e.id && e.id !== 'host' && !String(e.id).startsWith('bot:')) clientHumanSlots.add(e.slot);
     else if (e.id && String(e.id).startsWith('bot:')) clientHumanSlots.delete(e.slot);
@@ -1881,6 +1899,9 @@ function beginOnlineMatch() {
   netSpawnSeq = 0;
   netSnapSeq = 0;
   netLastSnapSeq = -1;
+  netClock.active = false;
+  netClock.target = 0;
+  netClock.at = 0;
   resetGame();
   state.mode = 'playing';
   acc = 0;
@@ -1931,7 +1952,6 @@ function netTick(dt) {
   syncScoreboard();
   syncNameTags();
   if (net.role === 'offline') return;
-  syncNameTags();
   updateSpectateBar();
   if (state.mode !== 'playing' && state.mode !== 'dying') {
     netSendAcc = 0;
@@ -2288,8 +2308,6 @@ document.addEventListener('focusin', (e) => {
   if (isMusicTextField(e.target)) keys.clear();
 });
 
-window.addEventListener('blur', () => keys.clear());
-
 // Perder o foco com a run rolando matava o jogador sem ele ver. Pausa ao
 // trocar de janela ou esconder a aba; o mini-player do YouTube não pausa,
 // porque o documento continua com foco quando o clique cai no iframe.
@@ -2564,7 +2582,7 @@ const DEMO = {
   firstDelay: 1.2,
   gapMin: 2.4,
   gapMax: 3.6,
-  waveMax: 9
+  waveMax: 5
 };
 
 const demo = { timer: DEMO.firstDelay, spawnIndex: 0, wave: 1, clock: 0 };
@@ -2610,7 +2628,9 @@ function demoSpawn() {
   walls.push(wall);
 
   demo.spawnIndex += 1;
-  demo.wave = Math.min(DEMO.waveMax, 1 + Math.floor(demo.spawnIndex / 2));
+  // A onda da demo cicla (1..waveMax) em vez de subir até o teto e ficar presa
+  // nele para sempre: o lobby mantém variedade de padrões e velocidade baixa.
+  demo.wave = 1 + (Math.floor(demo.spawnIndex / 2) % DEMO.waveMax);
   demo.timer = DEMO.gapMin + Math.random() * (DEMO.gapMax - DEMO.gapMin);
 }
 
@@ -2887,6 +2907,18 @@ function fixedUpdate(h) {
 
   if (state.mode === 'playing') {
     state.time += h;
+
+    // Cliente online: o relógio local converge para o tempo do host recebido
+    // nos snapshots. O alvo extrapola entre pacotes (intervalo de 30 Hz);
+    // diferença grande cola direto (entrada atrasada), o resto entra suave
+    // por passo para não teleportar obstáculo móvel.
+    if (net.role === 'client' && netClock.active) {
+      const elapsed = Math.min(0.25, Math.max(0, (performance.now() - netClock.at) / 1000));
+      const target = netClock.target + elapsed;
+      const diff = target - state.time;
+      if (Math.abs(diff) > 1) state.time = target;
+      else state.time += diff * 0.08;
+    }
 
     // Combo de quebra: 3.2 s sem quebrar zera a sequência.
     if (state.comboTimer > 0) {

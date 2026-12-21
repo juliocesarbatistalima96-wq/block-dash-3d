@@ -357,9 +357,11 @@ export function buildPattern(name, wave, rng = Math.random) {
     }
 
     // Labirinto: duas paredes altas com passagens rasgadas perto do centro, em
-    // lados opostos, e uma fileira de blocos dourados no meio. O caminho curto
-    // é dash no miolo; sem dash dá para entrar pela passagem da frente,
-    // contornar a ponta da fileira e sair pela passagem de trás.
+    // lados opostos, e uma fileira de blocos dourados no meio. O miolo é 2,62
+    // de altura (acima do ápice do pulo), então a travessia exige dash: entra
+    // pela passagem da frente, dash frontal numa célula dourada ou lateral no
+    // corredor e sai pela passagem de trás. Sem dash não fecha: a ponta da
+    // fileira não dá tempo de cruzar até a passagem oposta.
     case 'maze': {
       const passW = Math.max(3.6, 4.4 - Math.max(0, wave - 5) * 0.05);
       const side = rng() < 0.5 ? 1 : -1;
