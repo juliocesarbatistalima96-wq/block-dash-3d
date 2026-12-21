@@ -650,7 +650,7 @@ export function createBean(color, isPlayer = false) {
 }
 
 export function updateBean(bean, dt, opts) {
-  const { speed = 0, grounded = true, vy = 0, dashing = false, stunned = false, alive = true, dashReady = true, t = 0 } = opts;
+  const { speed = 0, grounded = true, vy = 0, dashing = false, stunned = false, alive = true, dashReady = true, celebrating = false, t = 0 } = opts;
   const run = Math.min(1, speed / 7.6);
 
   // Faixa do peitoral: acesa quando o dash está pronto, apagada durante o
@@ -733,6 +733,42 @@ export function updateBean(bean, dt, opts) {
   const s = Math.sin(bean.phase);
   const k = 1 - Math.exp(-14 * dt);
 
+  // Comemoração do pódio: pulinhos ritmados no grupo inteiro (pés, braços e
+  // tronco sobem juntos), braços alternando em V e giro lento em Y. O main
+  // repõe group.position a cada frame antes de chamar updateBean, então o
+  // deslocamento do pulinho é somado aqui e não se acumula.
+  if (celebrating) {
+    const beat = t * 6.6;
+    const hop = Math.abs(Math.sin(beat));
+    const alt = Math.sin(t * 5.2);
+    const liftL = 0.5 + 0.5 * alt;
+    const liftR = 1 - liftL;
+    const kc = 1 - Math.exp(-16 * dt);
+
+    bean.group.position.y += hop * 0.3;
+    bean.group.rotation.y += dt * 0.85;
+
+    bean.armL.rotation.x = lerp(bean.armL.rotation.x, -0.85 - liftL * 1.95, kc);
+    bean.armR.rotation.x = lerp(bean.armR.rotation.x, -0.85 - liftR * 1.95, kc);
+    bean.armL.rotation.z = lerp(bean.armL.rotation.z, -(0.16 + liftL * 0.5), kc);
+    bean.armR.rotation.z = lerp(bean.armR.rotation.z, 0.16 + liftR * 0.5, kc);
+    bean.legL.rotation.x = lerp(bean.legL.rotation.x, Math.sin(beat) * 0.26, kc);
+    bean.legR.rotation.x = lerp(bean.legR.rotation.x, -Math.sin(beat) * 0.26, kc);
+    bean.eyes.rotation.x = lerp(bean.eyes.rotation.x, -0.05, kc);
+
+    const stretch = 1 + (hop - 0.5) * 0.1;
+    const squeeze = 1 - (hop - 0.5) * 0.055;
+    bean.upper.scale.x = lerp(bean.upper.scale.x, squeeze, kc);
+    bean.upper.scale.y = lerp(bean.upper.scale.y, stretch, kc);
+    bean.upper.scale.z = bean.upper.scale.x;
+    bean.upper.rotation.x = lerp(bean.upper.rotation.x, -0.06 + Math.sin(t * 3.3) * 0.05, kc);
+    bean.upper.position.y = lerp(bean.upper.position.y, 0, kc);
+    bean.upper.position.z = lerp(bean.upper.position.z, 0, kc);
+    bean.landTimer = 0;
+    bean.wasGrounded = true;
+    return;
+  }
+
   let bodyTilt = 0;
   let bodyY = Math.sin(t * 2.1 + bean.phase * 0.5) * 0.012;
   let bodyZ = 0;
@@ -810,6 +846,132 @@ export function applyBeanSkin(bean, skin) {
   for (const [key, back] of Object.entries(bean.backs)) {
     back.visible = skin.back === key;
   }
+}
+
+// Retratos 3D das skins para os cards da tela de Customização. Usa o renderer
+// já criado com um WebGLRenderTarget transparente (fundo vira o degradê de
+// raridade do CSS) e um bean temporário reaplicado skin a skin. O Three escreve
+// o target em linear sem tone mapping, então o readback passa por ACES + sRGB
+// no JS antes de virar dataURL — o resultado bate com o look do jogo.
+const _thumbAces = (x) => {
+  const v = Math.max(0, x);
+  return Math.min(1, (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14));
+};
+const _thumbSrgb = (x) => (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055);
+
+export function renderSkinThumbnails(renderer, skins) {
+  const out = {};
+  if (!renderer || !Array.isArray(skins) || skins.length === 0) return out;
+
+  const W = 256;
+  const H = 320;
+  const thumbScene = new THREE.Scene();
+  const thumbCam = new THREE.PerspectiveCamera(32, W / H, 0.1, 30);
+  thumbCam.position.set(0.5, 1.44, -4.35);
+  thumbCam.lookAt(0, 1.02, 0);
+
+  // Luz de estúdio: frontal quente, preenchimento ciano e contra-luz dourada
+  // para separar chapéu e acessório de costas do fundo transparente.
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x27324d, 1.5);
+  const key = new THREE.DirectionalLight(0xfff4e6, 2.9);
+  key.position.set(2.6, 4.4, -4.6);
+  const fill = new THREE.DirectionalLight(0x8fd8ff, 1.2);
+  fill.position.set(-3.6, 2.0, -2.4);
+  const rim = new THREE.DirectionalLight(0xffd166, 1.7);
+  rim.position.set(-1.4, 3.2, 4.2);
+  thumbScene.add(hemi, key, fill, rim);
+
+  const bean = createBean(0xffffff, false);
+  bean.shadow.visible = false;
+  if (bean.dashRing) bean.dashRing.visible = false;
+  bean.stars.visible = false;
+  bean.group.position.set(0, 0, 0);
+  bean.group.rotation.y = 0.48;
+  thumbScene.add(bean.group);
+
+  let rt = null;
+  const pixels = new Uint8Array(W * H * 4);
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const ctx = cv.getContext('2d');
+  const img = ctx ? ctx.createImageData(W, H) : null;
+
+  const prevTarget = renderer.getRenderTarget();
+  const prevColor = renderer.getClearColor(new THREE.Color());
+  const prevAlpha = renderer.getClearAlpha();
+
+  try {
+    rt = new THREE.WebGLRenderTarget(W, H, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+      generateMipmaps: false,
+      samples: renderer.capabilities && renderer.capabilities.isWebGL2 ? 4 : 0
+    });
+    renderer.setClearColor(0x000000, 0);
+
+    for (const skin of skins) {
+      applyBeanSkin(bean, skin);
+      bean.upper.position.set(0, 0, 0);
+      bean.upper.rotation.set(0, 0, 0);
+      bean.upper.scale.set(1, 1, 1);
+      bean.armL.rotation.set(0, 0, -0.16);
+      bean.armR.rotation.set(0, 0, 0.16);
+      bean.legL.rotation.set(0, 0, 0);
+      bean.legR.rotation.set(0, 0, 0);
+      bean.eyes.rotation.x = 0;
+      bean.hatGroup.rotation.y = 0;
+      bean.hatGroup.position.y = 1.34;
+      bean.group.position.set(0, 0, 0);
+      bean.group.rotation.set(0, 0.48, 0);
+
+      renderer.setRenderTarget(rt);
+      renderer.clear();
+      renderer.render(thumbScene, thumbCam);
+      renderer.readRenderTargetPixels(rt, 0, 0, W, H, pixels);
+
+      if (ctx && img) {
+        const data = img.data;
+        for (let y = 0; y < H; y++) {
+          const srcRow = (H - 1 - y) * W * 4;
+          const dstRow = y * W * 4;
+          for (let x = 0; x < W; x++) {
+            const si = srcRow + x * 4;
+            const di = dstRow + x * 4;
+            const a = pixels[si + 3];
+            if (a === 0) {
+              data[di] = data[di + 1] = data[di + 2] = data[di + 3] = 0;
+              continue;
+            }
+            data[di] = Math.round(_thumbSrgb(_thumbAces((pixels[si] / 255) * 1.2)) * 255);
+            data[di + 1] = Math.round(_thumbSrgb(_thumbAces((pixels[si + 1] / 255) * 1.2)) * 255);
+            data[di + 2] = Math.round(_thumbSrgb(_thumbAces((pixels[si + 2] / 255) * 1.2)) * 255);
+            data[di + 3] = a;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        out[skin.id] = cv.toDataURL('image/png');
+      }
+    }
+  } catch {
+    /* sem WebGL para o target: o card cai no fundo de raridade sem retrato */
+  } finally {
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(prevColor, prevAlpha);
+    if (rt) rt.dispose();
+    thumbScene.remove(bean.group);
+    for (const mat of [
+      bean.skinMat, bean.shirtMat, bean.pantsMat, bean.shoesMat,
+      bean.gloveMat, bean.beltMat, bean.shadowMat
+    ]) {
+      if (mat) mat.dispose();
+    }
+  }
+  return out;
 }
 
 export function showBeanEmote(bean, emoji, now = 0) {

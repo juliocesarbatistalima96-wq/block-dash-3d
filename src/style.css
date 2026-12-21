@@ -1093,24 +1093,23 @@ button {
   text-align: center;
 }
 
-/* Grade 4×3 de skins na gaveta, com borda pela raridade. */
+/* Grade 3×4 de cards com retrato 3D na gaveta; o fundo e a borda vêm da
+   raridade da skin (variáveis --tier-* definidas em .skin-dot). */
+.lobby-skins-drawer {
+  width: min(336px, 88vw);
+}
+
 .lobby-skins-drawer .skin-picker {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  justify-items: center;
-  gap: 12px 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: stretch;
+  gap: 10px 8px;
 }
 
 .lobby-skins-drawer .skin-dot {
-  width: 48px;
-  height: 48px;
+  width: 100%;
+  height: auto;
 }
-
-.lobby-skins-drawer .skin-dot[data-tier='COMUM'] { border-color: #94a3b8; }
-.lobby-skins-drawer .skin-dot[data-tier='RARO'] { border-color: #2ee6ff; box-shadow: inset 0 -6px 12px rgba(0, 0, 0, 0.35), 0 0 12px rgba(46, 230, 255, 0.5); }
-.lobby-skins-drawer .skin-dot[data-tier='ÉPICO'] { border-color: #b45eff; box-shadow: inset 0 -6px 12px rgba(0, 0, 0, 0.35), 0 0 12px rgba(180, 94, 255, 0.55); }
-.lobby-skins-drawer .skin-dot[data-tier='LENDÁRIO'] { border-color: #ff9d2e; box-shadow: inset 0 -6px 12px rgba(0, 0, 0, 0.35), 0 0 14px rgba(255, 157, 46, 0.6); }
-.lobby-skins-drawer .skin-dot[data-tier='MÍTICO'] { border-color: #ff2d6f; box-shadow: inset 0 -6px 12px rgba(0, 0, 0, 0.35), 0 0 16px rgba(255, 45, 111, 0.7); }
 
 .drawer-title {
   margin-bottom: 10px;
@@ -1508,45 +1507,140 @@ kbd.wide {
 
 /* ─────────────── Seletor de skins ─────────────── */
 .skin-picker {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 8px;
   margin: 4px 0 6px;
 }
 
+/* Card de skin: retrato 3D transparente sobre degradê de raridade. As cores
+   por tier vivem em variáveis para o card inteiro (fundo, borda e halo)
+   acompanhar a raridade sem duplicar regra em cada estado. */
 .skin-dot {
+  --tier-edge: #94a3b8;
+  --tier-glow: rgba(148, 163, 184, 0.38);
+  --tier-bg-a: #3d4a5e;
+  --tier-bg-b: #161e2b;
   position: relative;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border-radius: 50%;
-  border: 2px solid rgba(220, 245, 255, 0.22);
-  background: var(--skin-color, #2ee6ff);
-  box-shadow: inset 0 -6px 12px rgba(0, 0, 0, 0.35), 0 0 10px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 5px 5px 5px;
+  border-radius: 12px;
+  border: 1.5px solid var(--tier-edge);
+  background: linear-gradient(165deg, var(--tier-bg-a) 0%, var(--tier-bg-b) 82%);
+  box-shadow: 0 0 12px var(--tier-glow), inset 0 -10px 16px rgba(0, 0, 0, 0.35);
   cursor: pointer;
+  overflow: hidden;
   transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
+.skin-dot[data-tier='RARO'] {
+  --tier-edge: #2ee6ff;
+  --tier-glow: rgba(46, 230, 255, 0.42);
+  --tier-bg-a: #0f5a79;
+  --tier-bg-b: #071a2b;
+}
+
+.skin-dot[data-tier='ÉPICO'] {
+  --tier-edge: #b45eff;
+  --tier-glow: rgba(180, 94, 255, 0.48);
+  --tier-bg-a: #5a2a8e;
+  --tier-bg-b: #1f0d37;
+}
+
+.skin-dot[data-tier='LENDÁRIO'] {
+  --tier-edge: #ff9d2e;
+  --tier-glow: rgba(255, 157, 46, 0.52);
+  --tier-bg-a: #8a4a0e;
+  --tier-bg-b: #361a05;
+}
+
+.skin-dot[data-tier='MÍTICO'] {
+  --tier-edge: #ff2d6f;
+  --tier-glow: rgba(255, 45, 111, 0.58);
+  --tier-bg-a: #8f1346;
+  --tier-bg-b: #3a061a;
+}
+
+.skin-portrait {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  border-radius: 8px;
+  background:
+    radial-gradient(ellipse at 50% 86%, rgba(255, 255, 255, 0.2) 0%, transparent 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, transparent 46%);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.skin-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+}
+
+.skin-swatch {
+  display: block;
+  width: 46%;
+  aspect-ratio: 1;
+  margin-bottom: 22%;
+  border-radius: 50%;
+  background: var(--skin-color, #2ee6ff);
+  box-shadow: inset 0 -6px 12px rgba(0, 0, 0, 0.35);
+}
+
+.skin-card-name {
+  display: block;
+  max-width: 100%;
+  font-family: var(--mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.15;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #eaf8ff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
 .skin-dot:hover {
-  transform: translateY(-2px) scale(1.06);
-  border-color: rgba(255, 255, 255, 0.55);
+  transform: translateY(-2px) scale(1.04);
+  border-color: #ffffff;
+  box-shadow: 0 0 18px var(--tier-glow), 0 0 0 1px rgba(255, 255, 255, 0.35), inset 0 -10px 16px rgba(0, 0, 0, 0.3);
 }
 
 .skin-dot.active {
   border-color: #ffffff;
-  transform: scale(1.12);
-  box-shadow: 0 0 0 2px rgba(46, 230, 255, 0.5), 0 0 18px var(--skin-color, #2ee6ff);
+  transform: scale(1.05);
+  box-shadow:
+    0 0 0 2px var(--tier-edge),
+    0 0 22px var(--tier-glow),
+    inset 0 -10px 16px rgba(0, 0, 0, 0.28);
 }
 
 .skin-dot.locked {
-  opacity: 0.4;
-  filter: grayscale(0.7);
+  opacity: 0.46;
+  filter: grayscale(0.65);
   cursor: not-allowed;
 }
 
 .skin-dot.locked:hover {
   transform: none;
+  border-color: var(--tier-edge);
+  box-shadow: 0 0 12px var(--tier-glow), inset 0 -10px 16px rgba(0, 0, 0, 0.35);
 }
 
 /* Traço diagonal: leitura de "bloqueada" sem depender de emoji. */
@@ -1554,7 +1648,7 @@ kbd.wide {
   content: '';
   position: absolute;
   inset: 0;
-  border-radius: 50%;
+  border-radius: inherit;
   background: linear-gradient(
     135deg,
     transparent 42%,
@@ -1562,18 +1656,22 @@ kbd.wide {
     rgba(0, 0, 0, 0.62) 55%,
     transparent 58%
   );
+  pointer-events: none;
 }
 
 .skin-dot.locked::after {
   content: attr(data-unlock);
   position: absolute;
-  top: calc(100% + 6px);
+  bottom: 4px;
   left: 50%;
   transform: translateX(-50%);
   font-family: var(--mono);
-  font-size: 8px;
-  letter-spacing: 0.1em;
+  font-size: 7px;
+  letter-spacing: 0.08em;
   white-space: nowrap;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(4, 10, 18, 0.86);
   color: var(--dim);
   opacity: 0;
   pointer-events: none;
@@ -1582,33 +1680,6 @@ kbd.wide {
 
 .skin-dot.locked:hover::after {
   opacity: 1;
-}
-
-/* Skin suprema (REI NEON): botão dourado com halo quando desbloqueada.
-   O :not(.locked) mantém o visual de bloqueada (opacidade/grayscale) intacto. */
-.skin-dot[data-skin="king"]:not(.locked) {
-  border-color: #ff2d6f;
-  background: linear-gradient(145deg, #ffe98a 0%, #ffc83b 48%, #a8640f 100%);
-  box-shadow:
-    inset 0 -6px 12px rgba(0, 0, 0, 0.3),
-    0 0 0 2px rgba(255, 45, 111, 0.55),
-    0 0 16px rgba(255, 45, 111, 0.7);
-}
-
-.skin-dot[data-skin="king"]:not(.locked):hover {
-  border-color: #ff7aa8;
-  box-shadow:
-    inset 0 -6px 12px rgba(0, 0, 0, 0.25),
-    0 0 0 2px rgba(255, 230, 150, 0.9),
-    0 0 24px rgba(255, 209, 102, 1);
-}
-
-.skin-dot[data-skin="king"].active {
-  border-color: #fff8dc;
-  box-shadow:
-    inset 0 -6px 12px rgba(0, 0, 0, 0.25),
-    0 0 0 2px rgba(255, 200, 59, 0.9),
-    0 0 26px rgba(255, 209, 102, 1);
 }
 
 /* Cadeado discreto nas skins bloqueadas: desenhado em CSS, sem emoji.
@@ -1759,8 +1830,55 @@ kbd.wide {
 }
 
 #screen-win .menu-inner {
+  width: min(430px, 92vw);
   border-color: rgba(255, 209, 102, 0.36);
+  background: linear-gradient(160deg, rgba(11, 24, 44, 0.82), rgba(4, 8, 16, 0.86));
   box-shadow: 0 0 100px rgba(255, 209, 102, 0.14), inset 0 0 70px rgba(255, 209, 102, 0.04);
+}
+
+/* Vitória com pódio 3D à vista: a tela abre mão do fundo escuro opaco e o
+   card vai para a direita, deixando o vencedor comemorando no centro/à
+   esquerda do canvas. O degradê só escurece a faixa do card para o texto
+   continuar legível, sem cobrir o pódio. */
+#screen-win {
+  justify-content: flex-end;
+  padding-right: clamp(20px, 5vw, 84px);
+  background: linear-gradient(
+    100deg,
+    rgba(4, 10, 20, 0) 0%,
+    rgba(4, 10, 20, 0.04) 42%,
+    rgba(2, 4, 9, 0.42) 78%,
+    rgba(2, 4, 9, 0.62) 100%
+  );
+}
+
+@media (max-width: 760px) {
+  #screen-win {
+    justify-content: center;
+    align-items: flex-end;
+    padding: 12px;
+    padding-right: 12px;
+    background: linear-gradient(
+      180deg,
+      rgba(4, 10, 20, 0) 0%,
+      rgba(4, 10, 20, 0) 30%,
+      rgba(2, 4, 9, 0.55) 68%,
+      rgba(2, 4, 9, 0.82) 100%
+    );
+  }
+
+  #screen-win .menu-inner {
+    padding: 16px 16px 14px;
+  }
+
+  #screen-win .crown {
+    width: 64px;
+    height: 44px;
+  }
+
+  #screen-win .win-stats {
+    margin: 12px 0;
+  }
 }
 
 @media (max-width: 620px) {

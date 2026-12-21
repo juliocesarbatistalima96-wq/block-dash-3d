@@ -10,7 +10,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import { ARENA, PHYS, WAVE, BOT_COLORS, STORAGE, PLAYER_SKINS, BOT_SKINS, wavePace } from './constants.js';
 import { audio } from './audio.js';
-import { createBean, updateBean, syncShadow, applyBeanSkin, createNameTag, showBeanEmote } from './character.js';
+import { createBean, updateBean, syncShadow, applyBeanSkin, createNameTag, showBeanEmote, renderSkinThumbnails } from './character.js';
 import { buildArena } from './arena.js';
 import { pickPattern, buildPattern, createSeededRng } from './waves.js';
 import { createBotAI } from './bot-ai.js';
@@ -573,6 +573,7 @@ function createCharacter(isPlayer, color, index) {
     preferredX: 0,
     lastDecision: null,
     aiTimer: 0,
+    celebrating: false,
     dec: { mx: 0, mz: 0, jump: false, dash: false, dx: 0, dz: -1 }
   };
 
@@ -603,6 +604,7 @@ function placeCharacter(ch, x, z) {
   ch.bumpCd = 0;
   ch.lastCause = 'void';
   ch.lastDecision = null;
+  ch.celebrating = false;
   ch.dec.mx = 0;
   ch.dec.mz = 0;
   ch.dec.jump = false;
@@ -613,8 +615,8 @@ function placeCharacter(ch, x, z) {
   ch.bean.group.rotation.set(0, 0, 0);
   ch.bean.body.rotation.set(0, 0, 0);
   ch.bean.body.position.y = 0.7;
-  ch.bean.armL.rotation.x = 0;
-  ch.bean.armR.rotation.x = 0;
+  ch.bean.armL.rotation.set(0, 0, -0.16);
+  ch.bean.armR.rotation.set(0, 0, 0.16);
   ch.bean.legL.rotation.x = 0;
   ch.bean.legR.rotation.x = 0;
   ch.bean.shadow.visible = true;
@@ -940,6 +942,10 @@ function setSkinHint(skin) {
   ui.skinHint.classList.toggle('locked', !unlocked);
 }
 
+// Retratos 3D gerados uma vez no boot (renderSkinThumbnails). O mapa id→dataURL
+// vive aqui para o mountSkinPicker montar os cards já com a imagem.
+let skinThumbs = {};
+
 function mountSkinPicker() {
   const root = document.getElementById('skin-picker');
   if (!root) return;
@@ -948,12 +954,37 @@ function mountSkinPicker() {
   for (const skin of PLAYER_SKINS) {
     const dot = document.createElement('button');
     dot.type = 'button';
-    dot.className = 'skin-dot';
+    dot.className = 'skin-dot skin-card';
     dot.dataset.skin = skin.id;
     dot.dataset.tier = skin.tier || '';
+    dot.dataset.unlock = `ONDA ${skin.unlockWave}`;
     dot.style.setProperty('--skin-color', `#${skin.shirt.toString(16).padStart(6, '0')}`);
 
-    // Cadeado sutil nas bloqueadas; o CSS esconde quando a bolinha perde .locked.
+    const portrait = document.createElement('span');
+    portrait.className = 'skin-portrait';
+    const src = skinThumbs && skinThumbs[skin.id];
+    if (src) {
+      const img = document.createElement('img');
+      img.className = 'skin-thumb';
+      img.src = src;
+      img.alt = '';
+      img.draggable = false;
+      img.decoding = 'async';
+      portrait.appendChild(img);
+    } else {
+      // Fallback sem WebGL: mantém o card legível com a cor da camisa da skin.
+      const swatch = document.createElement('span');
+      swatch.className = 'skin-swatch';
+      portrait.appendChild(swatch);
+    }
+    dot.appendChild(portrait);
+
+    const name = document.createElement('span');
+    name.className = 'skin-card-name';
+    name.textContent = skin.name;
+    dot.appendChild(name);
+
+    // Cadeado sutil nas bloqueadas; o CSS esconde quando o card perde .locked.
     const lock = document.createElement('span');
     lock.className = 'skin-lock';
     lock.setAttribute('aria-hidden', 'true');
@@ -2701,14 +2732,64 @@ function showDead() {
   syncEndScreenButtons();
 }
 
+// Pódio da vitória: o vencedor local sobe no palco da arena (topo do segundo
+// degrau em y = 0.44), o resto da cena sai de cena e a câmera fica no
+// updateCamera. As rajadas de partículas são emitidas no updateVisuals.
+let winFxTimer = 0;
+let winFxStep = 0;
+
+function stageWinnerOnPodium() {
+  for (const wall of walls) disposeWall(wall);
+  walls.length = 0;
+  fx.clear();
+  clearAllNameTags();
+
+  for (const ch of characters) {
+    if (ch === player) continue;
+    ch.celebrating = false;
+    ch.alive = false;
+    ch.bean.group.visible = false;
+    ch.bean.shadow.visible = false;
+    if (ch.bean.dashRing) ch.bean.dashRing.visible = false;
+  }
+
+  player.alive = true;
+  player.celebrating = true;
+  player.pos.set(0, 0.44, 0);
+  player.prevY = 0.44;
+  player.vel.set(0, 0, 0);
+  player.grounded = true;
+  player.runSpeed = 0;
+  player.dashTime = 0;
+  player.dashCd = 0;
+  player.stun = 0;
+  player.hazardCd = 0;
+  player.dec.mx = 0;
+  player.dec.mz = 0;
+  player.dec.jump = false;
+  player.dec.dash = false;
+  player.bean.group.visible = true;
+  player.bean.group.position.set(0, 0.44, 0);
+  // Frente do bean é -Z; girar PI olha para a câmera (+Z) e o updateBean
+  // aplica o giro lento da comemoração a partir daqui.
+  player.bean.group.rotation.set(0, Math.PI, 0);
+  player.bean.shadow.visible = false;
+  if (player.bean.dashRing) player.bean.dashRing.visible = false;
+  winFxTimer = 0;
+  winFxStep = 0;
+}
+
 function showWin() {
   state.mode = 'win';
   state.spectating = false;
   state.spectateSlot = -1;
   state.spectatePending = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  ui.toast.classList.remove('show');
   saveBest();
   botAI.saveBotBrain();
   audio.victory();
+  stageWinnerOnPodium();
   ui.winWave.textContent = String(state.wave);
   ui.winTime.textContent = fmt(state.time);
   ui.winBest.textContent = fmt(state.bestTime);
@@ -2722,6 +2803,10 @@ function continueEndless() {
   state.mode = 'playing';
   state.winTimer = 0;
   state.spawnTimer = Math.min(state.spawnTimer, 1.4);
+  if (arenaRefs.podium) arenaRefs.podium.visible = false;
+  placeCharacter(player, 0, 0);
+  player.skill = 1;
+  acc = 0;
   showScreen(null);
   showToast('MODO INFINITO', 'wave');
 }
@@ -2995,7 +3080,7 @@ function updateVisuals(dt) {
     const bean = ch.bean;
     bean.group.position.set(ch.pos.x, ch.pos.y, ch.pos.z);
 
-    if (ch.runSpeed > 0.45 && ch.alive) {
+    if (ch.runSpeed > 0.45 && ch.alive && !ch.celebrating) {
       let d = ch.facing - bean.group.rotation.y;
       while (d > Math.PI) d -= Math.PI * 2;
       while (d < -Math.PI) d += Math.PI * 2;
@@ -3008,7 +3093,8 @@ function updateVisuals(dt) {
       vy: ch.vel.y,
       dashing: ch.dashTime > 0,
       stunned: ch.stun > 0,
-      dashReady: ch.dashCd <= 0 && (ch.grounded || !ch.dashUsed),
+      celebrating: ch.celebrating === true,
+      dashReady: !ch.celebrating && ch.dashCd <= 0 && (ch.grounded || !ch.dashUsed),
       alive: ch.alive,
       t: visualTime
     });
@@ -3017,9 +3103,34 @@ function updateVisuals(dt) {
     if (bean.dashRing) bean.dashRing.position.set(ch.pos.x, 0.03, ch.pos.z);
     syncShadow(bean, Math.max(0, ch.pos.y));
     bean.shadow.visible =
+      !ch.celebrating &&
       ch.alive &&
       Math.abs(ch.pos.x) < ARENA.halfW + 1.2 &&
       Math.abs(ch.pos.z) < ARENA.halfL + 1.2;
+  }
+
+  // Pódio da vitória: rajadas periódicas de partículas douradas/coloridas
+  // subindo ao redor do palco enquanto a tela de vitória está aberta.
+  if (state.mode === 'win') {
+    winFxTimer -= dt;
+    if (winFxTimer <= 0) {
+      winFxTimer = 0.16 + Math.random() * 0.12;
+      const palette = [0xffd166, 0xffe066, 0xff2d6f, 0x2ee6ff, 0x9dff6b, 0xc06bff, 0xff8f5e];
+      const hex = palette[winFxStep % palette.length];
+      const ang = winFxStep * 2.39996; // passo áureo distribui as rajadas ao redor do pódio
+      const rad = 1.35 + (winFxStep % 3) * 0.45;
+      _tmpVec.set(Math.cos(ang) * rad, 0.15 + (winFxStep % 2) * 0.35, Math.sin(ang) * rad);
+      fx.burst(_tmpVec, hex, 14, {
+        speed: 1.7,
+        up: 8.4,
+        grav: -11,
+        drag: 1.1,
+        life: 1.05 + Math.random() * 0.5,
+        size: 0.1 + Math.random() * 0.09,
+        glow: true
+      });
+      winFxStep += 1;
+    }
   }
 
   fx.update(dt);
@@ -3048,7 +3159,7 @@ function updateVisuals(dt) {
   // menu o céu é o azul-índigo vibrante do palco do lobby.
   const wi = (state.wave - 1) % WAVE_BG.length;
   const tintK = 1 - Math.exp(-2.4 * dt);
-  scene.background.lerp(state.mode === 'menu' ? MENU_SKY : WAVE_BG[wi], tintK);
+  scene.background.lerp(state.mode === 'menu' || state.mode === 'win' ? MENU_SKY : WAVE_BG[wi], tintK);
   scene.fog.color.copy(scene.background);
   arenaRefs.hemi.color.lerp(WAVE_HEMI[wi], tintK);
   arenaRefs.dir.color.lerp(WAVE_DIR[wi], tintK);
@@ -3084,6 +3195,26 @@ function updateCamera(dt) {
         mats[2].opacity = 0.09 + pulse * 0.035;
       }
     }
+  } else if (state.mode === 'win') {
+    // Vitória no palco: pódio aceso e câmera em três-quartos de frente para o
+    // vencedor; uma oscilação lateral curta dá vida sem tirar o foco.
+    if (arenaRefs.podium) {
+      arenaRefs.podium.visible = true;
+      const pulse = Math.sin(visualTime * 2.2);
+      const mats = arenaRefs.podiumMats;
+      if (mats) {
+        mats[0].opacity = 0.5 + pulse * 0.16;
+        mats[1].opacity = 0.75 + Math.sin(visualTime * 2.2 + 1) * 0.18;
+        mats[2].opacity = 0.09 + pulse * 0.035;
+      }
+    }
+    // Em tela larga o card ocupa a direita; deslocar câmera e alvo para +X
+    // mantém o vencedor à esquerda do card, com o pódio inteiro visível.
+    // Em tela estreita (card embaixo) o enquadramento fica centralizado.
+    const pan = window.innerWidth > 760 ? 1.25 : 0;
+    const orbit = Math.sin(visualTime * 0.45) * 0.35;
+    camDesired.set(pan + 0.32 + orbit, 2.0, 3.8);
+    camTarget.set(pan, 1.34, 0);
   } else {
     if (arenaRefs.podium) arenaRefs.podium.visible = false;
 
@@ -3163,6 +3294,7 @@ resetGame();
 resetDemo();
 applyQuality(qualityId, { persist: false });
 showScreen('menu');
+skinThumbs = renderSkinThumbnails(renderer, PLAYER_SKINS);
 mountSkinPicker();
 selectSkin(state.selectedSkin, { silent: true });
 mountMusic();
@@ -3268,6 +3400,10 @@ window.BlockDash = {
   buildPattern,
   PLAYER_SKINS,
   selectSkin,
+  showWin,
+  skinThumbs() {
+    return Object.keys(skinThumbs);
+  },
   fixedUpdate,
   debugWall(name, wave = state.wave, z = 0, speed = 4) {
     const data = buildPattern(name, wave, Math.random);
