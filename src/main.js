@@ -45,7 +45,7 @@ const QUALITY = {
     shadows: 'off',
     shadowSize: 0,
     particles: 0.45,
-    bloom: 0.5,
+    bloom: 0.3,
     fixed: 1 / 90,
     bots: 8
   },
@@ -56,7 +56,7 @@ const QUALITY = {
     shadows: 'basic',
     shadowSize: 512,
     particles: 0.8,
-    bloom: 0.62,
+    bloom: 0.4,
     fixed: 1 / 120,
     bots: 15
   },
@@ -67,7 +67,7 @@ const QUALITY = {
     shadows: 'soft',
     shadowSize: 2048,
     particles: 1,
-    bloom: 0.7,
+    bloom: 0.42,
     fixed: 1 / 120,
     bots: 15
   }
@@ -117,7 +117,9 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 // Exposição levemente abaixo de 1.2: o céu azul/roxo e as bordas neon da arena
 // já são claros; 1.08 mantém o branco do bloom sem estourar o dourado dos
 // quebráveis nem apagar as cores chapadas dos blocos sólidos.
-renderer.toneMappingExposure = 1.08;
+// Exposição 1.08 → 1.0: com o emissivo e a luz direta mais baixos, o ganho
+// extra só empurrava o branco das skins para o limiar do bloom.
+renderer.toneMappingExposure = 1.0;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x27308f);
@@ -160,10 +162,13 @@ const composer = new EffectComposer(renderer);
 composer.setPixelRatio(Math.min(bootQuality.pixelRatio, window.devicePixelRatio || 1));
 composer.setSize(window.innerWidth, window.innerHeight);
 composer.addPass(new RenderPass(scene, camera));
-// Bloom mais contido: o cenário agora é claro (céu azul/roxo, painéis e bordas
-// neon); limiar mais alto evita que o dourado dos quebráveis vire mancha.
-const BLOOM_BASE = 0.62;
-const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), BLOOM_BASE, 0.48, 0.72);
+// Bloom contido: o passe roda antes do tone map, então o limiar é medido na
+// luminância LINEAR do RenderPass (HalfFloat). 0.72 deixava o branco/amarelo
+// das skins (≈0.9 com a luz direta) e o painel dos blocos entrarem no halo;
+// 0.86 com strength 0.42 e raio 0.42 mantém só o neon de verdade (beacons,
+// arestas, lasers, cristal, emissores) e as gemas, sem lavar a cor chapada.
+const BLOOM_BASE = 0.42;
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), BLOOM_BASE, 0.42, 0.86);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
@@ -172,7 +177,7 @@ function syncBloom() {
   // Perfil BAIXO desliga o passe de uma vez: são vários blur em tela cheia na
   // GPU do celular por frame, e o visual segue limpo sem ele.
   bloom.enabled = qualityId !== 'low';
-  bloom.strength = reduceMotion.matches ? 0.32 : quality().bloom;
+  bloom.strength = reduceMotion.matches ? 0.2 : quality().bloom;
 }
 syncBloom();
 if (typeof reduceMotion.addEventListener === 'function') {

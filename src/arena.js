@@ -195,8 +195,11 @@ export function buildArena(scene) {
         color: tileColors[(row * 2 + col) % tileColors.length],
         roughness: 0.4,
         metalness: 0.32,
+        // Emissivo do painel subiu de 0.35 para 0.46 para compensar a queda da
+        // luz global (hemi 1.55→1.0, dir 2.55→1.65): o piso mantém a mesma
+        // leitura azul-violeta que tinha antes.
         emissive: 0x0a1a66,
-        emissiveIntensity: 0.35
+        emissiveIntensity: 0.46
       });
       const mesh = new THREE.Group();
       mesh.position.set(cx, TILE_Y, cz);
@@ -243,7 +246,7 @@ export function buildArena(scene) {
       t.mesh.position.y = t.baseY;
       t.mesh.rotation.set(0, 0, 0);
       t.mat.emissive.setHex(0x0a1a66);
-      t.mat.emissiveIntensity = 0.35;
+      t.mat.emissiveIntensity = 0.46;
     }
   }
 
@@ -637,8 +640,11 @@ export function buildArena(scene) {
   podiumGold.position.y = 0.44;
   podiumGold.renderOrder = 3;
   podium.add(podiumDisc, podiumOuter, podiumGold);
-  const spot = new THREE.SpotLight(0xffffff, 70, 30, 0.55, 0.7, 1.8);
-  spot.position.set(2.5, 6.5, 5);
+  // Foco do pódio: 70 → 30 e deslocado para cima/trás (z 5 → 3.4). A 7 m com
+  // decay 1.8 o valor antigo somava ~0.56 de irradiância frontal no bean do
+  // menu, lavando rosto e roupa; 30 mantém o palco aceso sem estourar a skin.
+  const spot = new THREE.SpotLight(0xfff6ea, 30, 30, 0.55, 0.7, 1.8);
+  spot.position.set(2.0, 6.6, 3.4);
   spot.target.position.set(0, 1, 0);
   podium.add(spot);
   podium.add(spot.target);
@@ -796,11 +802,23 @@ export function buildArena(scene) {
   }
 
   // ---------- Luzes ----------
-  const hemi = new THREE.HemisphereLight(0x9fd8ff, 0x3a3a8e, 1.55);
+  // Calibragem para os beans toon (MeshToonMaterial, três bandas 0.32/0.68/0.90):
+  // - hemi 1.55 → 1.0: o preenchimento azul sozinho somava ~0.5/π no branco.
+  // - dir 2.55 → 1.65 e mais zenital ((11,26,14) → (11,28,8)): o vetor antigo
+  //   tinha 0.44 em +Z (lado da câmera), então a face visível caía no degrau
+  //   cheio (1.0) e saturava; agora cai no degrau do meio (0.68) e o topo
+  //   recebe o degrau de luz — volume em três tons sem iluminação frontal
+  //   excessiva. A componente X (0.354) continua passando de 1/3, então o lado
+  //   direito segue no degrau claro e o esquerdo no escuro.
+  // - pontuais 130 → 42 e 1 m mais altas: realce de canto sem tingir os beans.
+  // A arena em si não depende só destas luzes (bordas neon, beacons, céu e
+  // painéis são Basic/emissivos); só o piso reagia à luz e foi compensado no
+  // emissivo do painel (0.35 → 0.46).
+  const hemi = new THREE.HemisphereLight(0x9fd8ff, 0x3a3a8e, 1.0);
   scene.add(hemi);
 
-  const dir = new THREE.DirectionalLight(0xffe6c4, 2.55);
-  dir.position.set(11, 26, 14);
+  const dir = new THREE.DirectionalLight(0xffe6c4, 1.65);
+  dir.position.set(11, 28, 8);
   dir.castShadow = true;
   dir.shadow.mapSize.set(1024, 1024);
   dir.shadow.camera.left = -26;
@@ -816,12 +834,12 @@ export function buildArena(scene) {
   scene.add(dir.target);
   scene.add(dir);
 
-  const pink = new THREE.PointLight(0xff5fc8, 130, 64, 2);
-  pink.position.set(-16, 7, -15);
+  const pink = new THREE.PointLight(0xff5fc8, 42, 64, 2);
+  pink.position.set(-16, 8, -15);
   scene.add(pink);
 
-  const cyan = new THREE.PointLight(0x2ee6ff, 130, 64, 2);
-  cyan.position.set(17, 7, 12);
+  const cyan = new THREE.PointLight(0x2ee6ff, 42, 64, 2);
+  cyan.position.set(17, 8, 12);
   scene.add(cyan);
 
   return {

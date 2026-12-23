@@ -24,11 +24,15 @@ function makeToonGradient(steps) {
   return tex;
 }
 
-// Sombra / meio / luz: banding cartunizado.
-const TOON_GRAD = makeToonGradient([0.34, 0.68, 1.0]);
+// Sombra / meio / luz: banding cartunizado. O degrau de luz fica em 0.90 (não
+// 1.0): o material branco não encosta no limiar do bloom nem sob a luz direta,
+// e a razão 0.32 / 0.68 / 0.90 mantém os três tons legíveis.
+const TOON_GRAD = makeToonGradient([0.32, 0.68, 0.9]);
 const OUTLINE_MAT = new THREE.MeshBasicMaterial({ color: 0x0b1020, side: THREE.BackSide });
 
-function toonMat(color, emissiveScale = 0.15, opts = {}) {
+// Emissivo padrão baixo: o toon já responde à luz; o emissivo só segura a cor
+// nas sombras. Valores altos (0.15..0.42) somavam à luz e lavavam a cor.
+function toonMat(color, emissiveScale = 0.05, opts = {}) {
   const c = new THREE.Color(color);
   return new THREE.MeshToonMaterial({
     color: c,
@@ -61,28 +65,32 @@ function tubeGeo(points, radius, tubular = 18, radial = 8) {
   return new THREE.TubeGeometry(curve, tubular, radius, radial, false);
 }
 
+// Emissivos por peça: acessórios claros (aço, solado, branco dos olhos, ouro)
+// ficam abaixo de 0.15; peças escuras (couro, crista) em 0.07 — o bastante para
+// não virar silhueta e longe do limiar de bloom. Brilhos dos olhos são Basic em
+// cinza-claro (luminância < 0.86) para não gerar halo branco sobre a íris.
 const MAT_SHARED = {
-  steel: toonMat(0xd6dee8, 0.14),
-  dark: toonMat(0x1a2030, 0.06),
-  leather: toonMat(0x7a4632, 0.18),
-  crest: toonMat(0xd32f44, 0.22),
-  sole: toonMat(0xf8fafc, 0.22),
-  brow: toonMat(0x14181f, 0.02),
-  eyeWhite: toonMat(0xffffff, 0.42),
+  steel: toonMat(0xd6dee8, 0.045),
+  dark: toonMat(0x1a2030, 0.02),
+  leather: toonMat(0x7a4632, 0.06),
+  crest: toonMat(0xd32f44, 0.07),
+  sole: toonMat(0xf8fafc, 0.05),
+  brow: toonMat(0x14181f, 0.0),
+  eyeWhite: toonMat(0xffffff, 0.14),
   eyeDark: new THREE.MeshBasicMaterial({ color: 0x0b1020 }),
-  glint: new THREE.MeshBasicMaterial({ color: 0xffffff }),
-  glint2: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 }),
+  glint: new THREE.MeshBasicMaterial({ color: 0xeaf1fb }),
+  glint2: new THREE.MeshBasicMaterial({ color: 0xeaf1fb, transparent: true, opacity: 0.55 }),
   blush: new THREE.MeshBasicMaterial({ color: 0xff7fa8, transparent: true, opacity: 0.5, depthWrite: false }),
   glass: new THREE.MeshStandardMaterial({
-    color: 0xdff4ff, transparent: true, opacity: 0.22, roughness: 0.06, metalness: 0, depthWrite: false
+    color: 0xdff4ff, transparent: true, opacity: 0.22, roughness: 0.16, metalness: 0.04, depthWrite: false
   }),
   visorGlass: new THREE.MeshStandardMaterial({
-    color: 0x39d5ff, emissive: 0x39d5ff, emissiveIntensity: 0.4,
-    transparent: true, opacity: 0.3, roughness: 0.08, metalness: 0, depthWrite: false, side: THREE.DoubleSide
+    color: 0x39d5ff, emissive: 0x39d5ff, emissiveIntensity: 0.22,
+    transparent: true, opacity: 0.3, roughness: 0.18, metalness: 0.05, depthWrite: false, side: THREE.DoubleSide
   }),
   visor: new THREE.MeshBasicMaterial({ color: 0x2ee6ff }),
-  neon: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x39d5ff).multiplyScalar(1.6) }),
-  spark: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xbfe9ff).multiplyScalar(1.6) })
+  neon: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x39d5ff).multiplyScalar(1.1) }),
+  spark: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xbfe9ff).multiplyScalar(1.1) })
 };
 
 // Cabeça: raio 0.335 * escala (1.08, 0.96, 1.02) → semi-eixos 0.3618/0.3216/0.3417.
@@ -138,10 +146,14 @@ function accMesh(geo, mat, x = 0, y = 0, z = 0) {
 }
 
 // ───────────────────────────── Coroa (REI) ─────────────────────────────
-const CROWN_GOLD_MAT = toonMat(0xffc83b, 0.42, { side: THREE.DoubleSide });
+// Ouro compartilhado (coroa, elmos, chapéu pirata, mago, samurai, escudo, capa
+// real): emissivo 0.10 em vez de 0.42 — o amarelo lia quase branco no bloom.
+const CROWN_GOLD_MAT = toonMat(0xffc83b, 0.1, { side: THREE.DoubleSide });
+// Gema: metalness/roughness de pedra polida (reflexo suave, não espelho) e
+// emissivo 0.45 para ficar viva sem estourar o ciano.
 const CROWN_GEM_MAT = new THREE.MeshStandardMaterial({
-  color: 0x2ee6ff, emissive: 0x2ee6ff, emissiveIntensity: 1.2,
-  metalness: 0.1, roughness: 0.18, flatShading: true
+  color: 0x2ee6ff, emissive: 0x2ee6ff, emissiveIntensity: 0.45,
+  metalness: 0.2, roughness: 0.3, flatShading: true
 });
 
 // ───────────────────────────── Geometrias dos acessórios ─────────────────────────────
@@ -722,7 +734,7 @@ function createBlobTexture() {
 
 const BLOB_TEX = createBlobTexture();
 const STAR_MAT = new THREE.MeshBasicMaterial({
-  color: new THREE.Color(0xffd166).multiplyScalar(1.7)
+  color: new THREE.Color(0xffd166).multiplyScalar(1.05)
 });
 
 function lerp(a, b, t) {
@@ -734,15 +746,17 @@ export function createBean(color, isPlayer = false) {
   const group = new THREE.Group();
 
   // Materiais tingidos por skin (um conjunto por bean). Toon com emissive
-  // baixo: o contorno escuro + gradiente de 3 tons dá o look cartunizado.
+  // baixo (0.025..0.07): o contorno escuro + gradiente de 3 tons dá o look
+  // cartunizado; o emissivo só segura a cor na sombra — acima disso ele somava
+  // à luz e a cor chapada lavava para branco.
   const boost = isPlayer ? 1.15 : 1;
-  const skinMat = toonMat(color, 0.18 * boost);
-  const shirtMat = toonMat(color, 0.14 * boost);
-  const pantsMat = toonMat(color, 0.08 * boost);
-  const shoesMat = toonMat(color, 0.2 * boost);
-  const gloveMat = toonMat(color, 0.16 * boost);
-  const capeMat = toonMat(color, 0.1 * boost, { side: THREE.DoubleSide });
-  const irisMat = toonMat(0x2ee6ff, 0.85);
+  const skinMat = toonMat(color, 0.06 * boost);
+  const shirtMat = toonMat(color, 0.045 * boost);
+  const pantsMat = toonMat(color, 0.025 * boost);
+  const shoesMat = toonMat(color, 0.06 * boost);
+  const gloveMat = toonMat(color, 0.05 * boost);
+  const capeMat = toonMat(color, 0.03 * boost, { side: THREE.DoubleSide });
+  const irisMat = toonMat(0x2ee6ff, 0.35);
   const mats = {
     skin: skinMat, shirt: shirtMat, pants: pantsMat, shoes: shoesMat, glove: gloveMat, cape: capeMat
   };
@@ -770,8 +784,10 @@ export function createBean(color, isPlayer = false) {
   hips.add(hem);
   upper.add(hips);
 
-  const beltReadyColor = new THREE.Color(color).multiplyScalar(1.6);
-  const beltCooldownColor = beltReadyColor.clone().multiplyScalar(0.28);
+  // Faixa do dash é Basic (não recebe luz): o multiplicador passa de 1 só para
+  // compensar o tone map. 1.05 mantém a cor viva sem cruzar o limiar do bloom.
+  const beltReadyColor = new THREE.Color(color).multiplyScalar(1.05);
+  const beltCooldownColor = beltReadyColor.clone().multiplyScalar(0.4);
   const beltMat = new THREE.MeshBasicMaterial({ color: beltReadyColor.clone() });
   const belt = new THREE.Mesh(GEO2.belt, beltMat);
   belt.position.y = 0.75;
@@ -1168,25 +1184,26 @@ export function applyBeanSkin(bean, skin) {
 
   readableFaceColor(skin.body, _faceColor);
   bean.skinMat.color.copy(_faceColor);
-  bean.skinMat.emissive.copy(_faceColor).multiplyScalar(0.18 * boost);
+  bean.skinMat.emissive.copy(_faceColor).multiplyScalar(0.06 * boost);
   bean.shirtMat.color.setHex(skin.shirt);
-  bean.shirtMat.emissive.setHex(skin.shirt).multiplyScalar(0.14 * boost);
+  bean.shirtMat.emissive.setHex(skin.shirt).multiplyScalar(0.045 * boost);
   bean.pantsMat.color.setHex(skin.pants);
-  bean.pantsMat.emissive.setHex(skin.pants).multiplyScalar(0.08 * boost);
+  bean.pantsMat.emissive.setHex(skin.pants).multiplyScalar(0.025 * boost);
   bean.capeMat.color.setHex(skin.pants);
-  bean.capeMat.emissive.setHex(skin.pants).multiplyScalar(0.1 * boost);
+  bean.capeMat.emissive.setHex(skin.pants).multiplyScalar(0.03 * boost);
   bean.shoesMat.color.setHex(skin.shoes);
-  bean.shoesMat.emissive.setHex(skin.shoes).multiplyScalar(0.2 * boost);
+  bean.shoesMat.emissive.setHex(skin.shoes).multiplyScalar(0.06 * boost);
   bean.gloveMat.color.setHex(skin.shoes);
-  bean.gloveMat.emissive.setHex(skin.shoes).multiplyScalar(0.16 * boost);
+  bean.gloveMat.emissive.setHex(skin.shoes).multiplyScalar(0.05 * boost);
 
+  // Mesmos fatores de createBean: pronto 1.05, recarga 0.4×.
   const beltColor = skin.trail ?? skin.shoes;
-  bean.beltReadyColor.setHex(beltColor).multiplyScalar(1.6);
-  bean.beltCooldownColor.setHex(beltColor).multiplyScalar(0.45);
+  bean.beltReadyColor.setHex(beltColor).multiplyScalar(1.05);
+  bean.beltCooldownColor.setHex(beltColor).multiplyScalar(1.05 * 0.4);
   bean.beltMat.color.copy(bean.beltReady ? bean.beltReadyColor : bean.beltCooldownColor);
-  // Íris no tom do rastro da skin, com emissive alto: olhos brilhantes.
+  // Íris no tom do rastro da skin; emissivo 0.35 dá brilho sem encostar no bloom.
   bean.irisMat.color.setHex(beltColor);
-  bean.irisMat.emissive.setHex(beltColor).multiplyScalar(0.85);
+  bean.irisMat.emissive.setHex(beltColor).multiplyScalar(0.35);
 
   for (const [key, hat] of Object.entries(bean.hats)) {
     hat.visible = skin.hat === key;
@@ -1237,12 +1254,15 @@ export function renderSkinThumbnails(renderer, skins) {
   const thumbCam = createThumbCamera(W / H);
 
   // Luz de estúdio: frontal quente, preenchimento ciano e contra-luz dourada.
-  const hemi = new THREE.HemisphereLight(0xffffff, 0x27324d, 1.5);
-  const key = new THREE.DirectionalLight(0xfff4e6, 2.9);
-  key.position.set(2.6, 4.4, -4.6);
-  const fill = new THREE.DirectionalLight(0x8fd8ff, 1.2);
+  // Calibrada para o readback linear (RT 8 bits sem tone map): antes a soma
+  // dava ~1.9 em branco e cortava em 1.0; agora o topo branco fica em ~0.7,
+  // com o key mais alto (menos frontal) e preenchimento/rim contidos.
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x27324d, 0.95);
+  const key = new THREE.DirectionalLight(0xfff4e6, 1.75);
+  key.position.set(2.2, 4.8, -3.8);
+  const fill = new THREE.DirectionalLight(0x8fd8ff, 0.65);
   fill.position.set(-3.6, 2.0, -2.4);
-  const rim = new THREE.DirectionalLight(0xffd166, 1.7);
+  const rim = new THREE.DirectionalLight(0xffd166, 1.0);
   rim.position.set(-1.4, 3.2, 4.2);
   thumbScene.add(hemi, key, fill, rim);
 
