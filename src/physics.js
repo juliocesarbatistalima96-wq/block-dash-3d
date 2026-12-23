@@ -6,6 +6,12 @@
 
 import * as THREE from 'three';
 import { ARENA, PHYS } from './constants.js';
+import { createSeededRng } from './waves.js';
+
+// Semente padrão do PRNG da física. `resetRandom(seed)` troca a sequência; sem
+// reset, a mesma semente garante que duas simulações idênticas produzam os
+// mesmos empurrões (o Math.random() antigo quebrava replay e testes).
+const DEFAULT_PHYSICS_SEED = 0x51ed270b;
 
 export function createPhysics({
   walls,
@@ -27,6 +33,23 @@ export function createPhysics({
   // fx.shards só leem pos.x/y/z sincronamente (nunca guardam a referência),
   // então nenhum `new THREE.Vector3` por impacto entra no GC do passo fixo.
   const _tmpVec = new THREE.Vector3();
+
+  // PRNG próprio da física (mulberry32 semeado). Só as duas decisões aleatórias
+  // cosméticas do passo o consomem: knockback lateral do espinho e direção de
+  // separação quando dois corpos coincidem. Determinismo sem tocar no gameplay.
+  let random = createSeededRng(DEFAULT_PHYSICS_SEED);
+  function resetRandom(seed = DEFAULT_PHYSICS_SEED) {
+    random = createSeededRng(seed >>> 0);
+  }
+
+  // runSpeed/facing no fim do passo (e também no passo em que o laser/cerca
+  // mata: antes o return antecipado pulava essa atualização).
+  function syncMotionState(ch) {
+    ch.runSpeed = Math.hypot(ch.vel.x, ch.vel.z);
+    if (ch.runSpeed > 0.45) {
+      ch.facing = Math.atan2(-ch.vel.x, -ch.vel.z);
+    }
+  }
 
   function tryJump(ch) {
     if (!ch.alive || ch.dashTime > 0 || ch.stun > 0) return false;
@@ -113,7 +136,7 @@ export function createPhysics({
 
     ch.vel.z = Math.max(ch.vel.z, wall.speed + PHYS.hazard.knockZ);
     ch.vel.y = Math.max(ch.vel.y, PHYS.hazard.knockY);
-    ch.vel.x += (Math.random() * 2 - 1) * 2.2;
+    ch.vel.x += (random() * 2 - 1) * 2.2;
 
     const at = _tmpVec.set(ch.pos.x, ch.pos.y + 0.55, ch.pos.z);
     fx.burst(at, 0xff3345, 16, {
@@ -147,7 +170,10 @@ export function createPhysics({
     // Quebra sincronizada: host propaga a própria (bots/host) e retransmite a
     // dos clientes; cliente avisa o host, que aplica e retransmite aos outros.
     if (wall.netSeq != null && !netFlags.applyingRemoteBreak) {
-      const msg = { type: 'break', wallSeq: wall.netSeq, boxIndex: wall.boxes.indexOf(b) };
+      // Índice estável gravado em createWall; fallback para o índice do array
+      // cobre paredes construídas fora do createWall (testes/headless).
+      const boxIndex = Number.isInteger(b.boxIndex) ? b.boxIndex : wall.boxes.indexOf(b);
+      const msg = { type: 'break', wallSeq: wall.netSeq, boxIndex };
       if (net.role === 'host') netBroadcast(msg);
       else if (net.role === 'client') netSendToHost(msg);
     }
@@ -202,24 +228,24 @@ export function createPhysics({
     if (ch.bounceCd > 0) ch.bounceCd = Math.max(0, ch.bounceCd - h);
     if (ch.jumpBuffer > 0) ch.jumpBuffer = Math.max(0, ch.jumpBuffer - h);
     if (ch.bumpCd > 0) ch.bumpCd -= h;
-    if (ch.stun > 0) {
-      ch.stun -= h;
-      intent.mx = 0;
-      intent.mz = 0;
-      intent.jump = false;
-      intent.dash = false;
-    }
+    // Stun congela a intenção só neste passo: nunca muta o objeto `intent`, que
+    // para bots é a decisão em cache (`bot.dec`) compartilhada — zerá-lo apagava
+    // a decisão até o próximo aiTimer e adicionava latência pós-atordoamento.
+    const stunned = ch.stun > 0;
+    if (stunned) ch.stun = Math.max(0, ch.stun - h);
 
     // Jump buffer: se o pulo foi apertado um pouco antes do chão, ele dispara
     // no primeiro passo com piso disponível (inclusive no coyote time).
     if (ch.jumpBuffer > 0 && ch.stun <= 0 && ch.dashTime <= 0 && (ch.grounded || ch.coyote > 0)) {
       tryJump(ch);
     }
-    if (intent.jump) tryJump(ch);
-    if (intent.dash) tryDash(ch, intent.dx, intent.dz);
+    if (!stunned) {
+      if (intent.jump) tryJump(ch);
+      if (intent.dash) tryDash(ch, intent.dx, intent.dz);
+    }
 
-    let mx = intent.mx;
-    let mz = intent.mz;
+    let mx = stunned ? 0 : intent.mx;
+    let mz = stunned ? 0 : intent.mz;
     const len = Math.hypot(mx, mz);
     if (len > 1e-4) {
       mx /= len;
@@ -272,7 +298,7 @@ export function createPhysics({
     // Raio da entidade: player e bot têm o mesmo valor hoje, mas a física lê o
     // raio do tipo certo (P) para não quebrar se um deles mudar.
     const r = P.radius;
-    const bodyH = 1.14;
+    const bodyH = PHYS.bodyH;
     const hitInset = PHYS.hitInset;
 
     for (const wall of walls) {
@@ -342,6 +368,7 @@ export function createPhysics({
         if (b.laser) {
           // Laser é letal: encostar elimina na hora.
           if (yOverlapTight) {
+            syncMotionState(ch);
             eliminate(ch, 'laser');
             return;
           }
@@ -475,6 +502,7 @@ export function createPhysics({
     // hora. O corpo encosta no plano quando o centro chega a um raio da borda;
     // acima dos feixes passa. Fundo e traseira não têm cerca — ali é queda.
     if (ch.pos.y < 1.32 && Math.abs(ch.pos.x) > ARENA.halfW - r) {
+      syncMotionState(ch);
       eliminate(ch, 'fence');
       return;
     }
@@ -498,10 +526,7 @@ export function createPhysics({
       ch.coyote = Math.max(0, ch.coyote - h);
     }
 
-    ch.runSpeed = Math.hypot(ch.vel.x, ch.vel.z);
-    if (ch.runSpeed > 0.45) {
-      ch.facing = Math.atan2(-ch.vel.x, -ch.vel.z);
-    }
+    syncMotionState(ch);
 
     if (ch.pos.y < PHYS.killY) {
       eliminate(ch);
@@ -517,7 +542,9 @@ export function createPhysics({
     if (!topCh || !botCh || !topCh.alive || !botCh.alive) return false;
     if (topCh.vel.y >= -1) return false;
     if (topCh.pos.y <= botCh.pos.y + 0.75 || topCh.pos.y >= botCh.pos.y + 1.25) return false;
-    topCh.vel.y = PHYS.player.jump * 1.15;
+    // Impulsão do próprio corpo (bot usa PHYS.bot.jump): antes todo mundo
+    // quicava com a constante do jogador.
+    topCh.vel.y = (topCh.isPlayer ? PHYS.player.jump : PHYS.bot.jump) * 1.15;
     topCh.grounded = false;
     topCh.dashUsed = false;
     botCh.vel.y -= 3;
@@ -576,7 +603,7 @@ export function createPhysics({
         let nx;
         let nz;
         if (d < 1e-4) {
-          const angle = Math.random() * Math.PI * 2;
+          const angle = random() * Math.PI * 2;
           nx = Math.cos(angle);
           nz = Math.sin(angle);
           d = 0;
@@ -645,6 +672,7 @@ export function createPhysics({
     breakBox,
     simulateCharacter,
     resolveCharacterCollisions,
-    tryHeadBounce
+    tryHeadBounce,
+    resetRandom
   };
 }

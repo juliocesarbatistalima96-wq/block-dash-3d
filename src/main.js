@@ -427,9 +427,13 @@ const WALL_LOOK = {
 const WALL_BOX_GEO = new THREE.BoxGeometry(1, 1, 1);
 const WALL_EDGE_GEO = new THREE.EdgesGeometry(WALL_BOX_GEO);
 
-function createWall(data, speed) {
+function createWall(data, speed, startZ = ARENA.spawnZ) {
   const group = new THREE.Group();
-  group.position.z = ARENA.spawnZ;
+  group.position.z = startZ;
+
+  // Índice estável por bloco: o protocolo de quebra usa este número em vez de
+  // wall.boxes.indexOf(b) — continua válido mesmo se a ordem do array mudar.
+  data.boxes.forEach((b, index) => { b.boxIndex = index; });
 
   // Uma cor por parede; blocos especiais mantêm a cor funcional.
   const colorIndex = Math.floor(Math.random() * WALL_SOLID_MATS.length);
@@ -1301,6 +1305,9 @@ function slotSkin(slot) {
 // contato, absorvido pelo lerp rápido do passo fixo).
 function setRemoteTarget(ch, e) {
   if (!ch || !e) return;
+  // Defesa em profundidade: net.js já sanea o pacote, mas nenhuma coordenada
+  // não finita pode entrar na interpolação e envenenar a posição do corpo.
+  if (!Number.isFinite(e.x) || !Number.isFinite(e.y) || !Number.isFinite(e.z)) return;
   if (!ch.netTarget) ch.netTarget = { x: ch.pos.x, y: ch.pos.y, z: ch.pos.z };
   ch.netTarget.x = e.x;
   ch.netTarget.y = e.y;
@@ -1352,7 +1359,7 @@ function interpolateRemoteChar(ch, h) {
 // pés já estão acima de 70% dele (pulo por cima da parede, não através dela).
 function resolveRemoteWallOverlap(ch) {
   const radius = PHYS.player.radius;
-  const bodyH = 1.14;
+  const bodyH = PHYS.bodyH;
   for (const wall of walls) {
     const wz = wall.group.position.z;
     if (Math.abs(wz - ch.pos.z) > 9) continue;
@@ -1808,6 +1815,7 @@ function stepBot(bot, index, h) {
 function applyRemoteBreak(wallSeq, boxIndex) {
   const wall = walls.find((w) => w.netSeq === wallSeq);
   if (!wall) return false;
+  if (!Number.isInteger(boxIndex) || boxIndex < 0 || boxIndex >= wall.boxes.length) return false;
   const b = wall.boxes[boxIndex];
   if (!b || b.broken) return false;
   netFlags.applyingRemoteBreak = true;
@@ -1919,7 +1927,20 @@ function onNetSpawn(msg) {
   pickPattern(msg.wave, clientRng, lastClientPattern);
   lastClientPattern = msg.name;
   const data = buildPattern(msg.name, msg.wave, clientRng);
-  const wall = createWall(data, msg.speed);
+
+  // Compensação de latência: a parede nasceu no host em msg.t e já andou
+  // speed × (agora_do_host − msg.t) até este pacote chegar. O relógio do
+  // cliente converge para o do host via snapshots (netClock); sem isso a
+  // parede local ficava atrás por latência × speed e a colisão local não
+  // batia com a do host. O avanço é limitado para um pacote atrasado não
+  // projetar a parede para dentro da arena de uma vez.
+  const hostNow = netClock.active
+    ? netClock.target + Math.min(0.25, Math.max(0, (performance.now() - netClock.at) / 1000))
+    : msg.t;
+  const elapsed = Math.min(3, Math.max(0, hostNow - msg.t));
+  const startZ = ARENA.spawnZ + msg.speed * elapsed;
+  if (startZ > ARENA.despawnZ) return; // a parede já saiu da arena no host
+  const wall = createWall(data, msg.speed, startZ);
   wall.netSeq = msg.seq;
   walls.push(wall);
   if (msg.wave > state.wave) state.wave = msg.wave;
@@ -1947,6 +1968,7 @@ function startOnlineMatch() {
   if (net.role !== 'host') return;
   const seed = (Math.random() * 0xffffffff) >>> 0;
   hostRng = createSeededRng(seed);
+  physics.resetRandom(seed);
   beginOnlineMatch();
   netBroadcast({ type: 'start', seed, humans: netHumanSlots(), scores: Object.fromEntries(roomScores) });
 }
@@ -1954,6 +1976,7 @@ function startOnlineMatch() {
 function onNetStart(msg) {
   if (net.role !== 'client') return;
   clientRng = createSeededRng(msg.seed >>> 0);
+  physics.resetRandom(msg.seed >>> 0);
   lastClientPattern = null;
   clientHumanSlots.clear();
   if (Array.isArray(msg.humans)) {
@@ -2074,7 +2097,10 @@ function spawnPattern() {
       name,
       wave: spawnWave,
       speed: wall.speed,
-      seq: wall.netSeq
+      seq: wall.netSeq,
+      // Tempo de simulação do host em que a parede nasceu: o cliente usa para
+      // compensar a latência do pacote e avançar a parede até a posição real.
+      t: +state.time.toFixed(3)
     });
   }
   walls.push(wall);
@@ -2591,6 +2617,7 @@ function startGame() {
   void enterImmersiveMode();
   audio.init();
   audio.ui();
+  physics.resetRandom();
   resetGame();
   state.mode = 'playing';
   acc = 0;

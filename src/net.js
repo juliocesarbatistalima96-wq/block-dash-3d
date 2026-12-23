@@ -35,6 +35,22 @@ export function normalizeRoomCode(value) {
     .slice(0, 4);
 }
 
+// Validação de payload mora em net-sanitize.js (puro, testável em Node).
+import {
+  intIn,
+  sanitizeSkin,
+  sanitizeClientState,
+  sanitizeBreak,
+  sanitizeEmote,
+  sanitizeElim,
+  sanitizeSpawn,
+  sanitizeStart,
+  sanitizeWin,
+  sanitizeSnap,
+  sanitizeLobby,
+  sanitizeWelcome
+} from './net-sanitize.js';
+
 export const net = {
   role: 'offline', // 'offline' | 'host' | 'client'
   peer: null,
@@ -194,14 +210,20 @@ function handleHostConn(conn) {
 }
 
 function handleHostMessage(peerId, msg) {
+  // Slot autoritativo: o do mapa peer→slot, nunca o declarado pelo cliente.
+  const peerSlot = net.slotByPeer.has(peerId) ? net.slotByPeer.get(peerId) : null;
   switch (msg.type) {
-    case 'hello':
-      if (msg.skin) net.peerSkins.set(peerId, msg.skin);
+    case 'hello': {
+      const skin = sanitizeSkin(msg.skin);
+      if (skin) net.peerSkins.set(peerId, skin);
       broadcastLobby();
       break;
-    case 'state':
-      if (msg.skin) net.peerSkins.set(peerId, msg.skin);
-      net.clientStates.set(peerId, msg);
+    }
+    case 'state': {
+      const clean = sanitizeClientState(msg);
+      if (!clean) return;
+      if (clean.skin) net.peerSkins.set(peerId, clean.skin);
+      net.clientStates.set(peerId, clean);
       if (!net.slotByPeer.has(peerId)) {
         // state chegou antes do open marcar o slot: garante a vaga dele.
         const slot = allocSlot();
@@ -210,17 +232,26 @@ function handleHostMessage(peerId, msg) {
           net.peerBySlot.set(slot, peerId);
         }
       }
-      if (net.handlers.onClientState) net.handlers.onClientState(peerId, msg);
+      if (net.handlers.onClientState) net.handlers.onClientState(peerId, clean);
       break;
-    case 'break':
-      if (net.handlers.onRemoteBreak) net.handlers.onRemoteBreak(msg, peerId);
+    }
+    case 'break': {
+      const clean = sanitizeBreak(msg);
+      if (clean && net.handlers.onRemoteBreak) net.handlers.onRemoteBreak(clean, peerId);
       break;
-    case 'elim':
-      if (net.handlers.onRemoteElim) net.handlers.onRemoteElim(msg, peerId);
+    }
+    case 'elim': {
+      // O host ignora o slot declarado: eliminação de cliente é sempre do slot
+      // que o próprio host atribuiu a este peer.
+      const clean = sanitizeElim(msg, peerSlot);
+      if (clean && net.handlers.onRemoteElim) net.handlers.onRemoteElim(clean, peerId);
       break;
-    case 'emote':
-      if (net.handlers.onRemoteEmote) net.handlers.onRemoteEmote(msg, peerId);
+    }
+    case 'emote': {
+      const clean = sanitizeEmote(msg, peerSlot);
+      if (clean && net.handlers.onRemoteEmote) net.handlers.onRemoteEmote(clean, peerId);
       break;
+    }
     default:
       break;
   }
@@ -278,39 +309,58 @@ export function netCreateRoom() {
 function handleClientMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
   switch (msg.type) {
-    case 'welcome':
-      net.selfSlot = msg.slot;
-      if (msg.maxPlayers) net.maxPlayers = msg.maxPlayers;
-      emitStatus(`VOCÊ ENTROU NA SALA ${net.code} (VAGA ${msg.slot + 1}/${net.maxPlayers}).`);
-      if (net.handlers.onWelcome) net.handlers.onWelcome(msg);
+    case 'welcome': {
+      const clean = sanitizeWelcome(msg, net.maxPlayers);
+      if (!clean) return;
+      net.selfSlot = clean.slot;
+      net.maxPlayers = clean.maxPlayers;
+      emitStatus(`VOCÊ ENTROU NA SALA ${net.code} (VAGA ${clean.slot + 1}/${net.maxPlayers}).`);
+      if (net.handlers.onWelcome) net.handlers.onWelcome(clean);
       break;
-    case 'lobby':
-      if (net.handlers.onLobby) net.handlers.onLobby(msg);
+    }
+    case 'lobby': {
+      const clean = sanitizeLobby(msg, net.maxPlayers);
+      if (net.handlers.onLobby) net.handlers.onLobby(clean);
       break;
+    }
     case 'full':
       emitStatus('SALA CHEIA (16/16) — NÃO COUBE TODO MUNDO.');
       break;
-    case 'start':
-      if (net.handlers.onStart) net.handlers.onStart(msg);
+    case 'start': {
+      const clean = sanitizeStart(msg, net.maxPlayers);
+      if (clean && net.handlers.onStart) net.handlers.onStart(clean);
       break;
-    case 'win':
-      if (net.handlers.onWin) net.handlers.onWin(msg);
+    }
+    case 'win': {
+      const clean = sanitizeWin(msg, net.maxPlayers);
+      if (clean && net.handlers.onWin) net.handlers.onWin(clean);
       break;
-    case 'spawn':
-      if (net.handlers.onSpawn) net.handlers.onSpawn(msg);
+    }
+    case 'spawn': {
+      const clean = sanitizeSpawn(msg);
+      if (clean && net.handlers.onSpawn) net.handlers.onSpawn(clean);
       break;
-    case 'break':
-      if (net.handlers.onBreak) net.handlers.onBreak(msg);
+    }
+    case 'break': {
+      const clean = sanitizeBreak(msg);
+      if (clean && net.handlers.onBreak) net.handlers.onBreak(clean);
       break;
-    case 'elim':
-      if (net.handlers.onElim) net.handlers.onElim(msg);
+    }
+    case 'elim': {
+      const clean = sanitizeElim(msg, intIn(msg.slot, 0, net.maxPlayers - 1));
+      if (clean && net.handlers.onElim) net.handlers.onElim(clean);
       break;
-    case 'emote':
-      if (net.handlers.onEmote) net.handlers.onEmote(msg);
+    }
+    case 'emote': {
+      const clean = sanitizeEmote(msg, intIn(msg.slot, 0, net.maxPlayers - 1));
+      if (clean && net.handlers.onEmote) net.handlers.onEmote(clean);
       break;
-    case 'snap':
-      if (net.handlers.onSnap) net.handlers.onSnap(msg);
+    }
+    case 'snap': {
+      const clean = sanitizeSnap(msg, net.maxPlayers);
+      if (clean && net.handlers.onSnap) net.handlers.onSnap(clean);
       break;
+    }
     default:
       break;
   }

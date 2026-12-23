@@ -19,6 +19,9 @@ export const PHYS = {
   // caixa de bloco quebrável cresce um pouco (hitbox frontal generosa).
   hitInset: 0.88,
   dashHitInset: 1.1,
+  // Altura da caixa de colisão do corpo (1 cm abaixo da altura visual de 1,15):
+  // fonte única para física e depenetração remota. Não duplicar o literal.
+  bodyH: 1.14,
   player: {
     radius: 0.42, height: 1.15, speed: 7.6,
     accelGround: 16, accelAir: 6,

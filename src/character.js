@@ -25,8 +25,20 @@ const GEO2 = {
 };
 
 const MAT_SHARED = {
-  steel: new THREE.MeshStandardMaterial({ color: 0xb9c4d0, metalness: 0.85, roughness: 0.35 }),
+  // Aço sem envMap no cenário: metalness alta com roughness baixa devolvia
+  // quase preto (elmos do cavaleiro e do samurai ilegíveis). Metal mais fosco
+  // + emissive frio mantém o aço claro sob a luz noturna e no thumbnail.
+  steel: new THREE.MeshStandardMaterial({
+    color: 0xd2dbe6, metalness: 0.32, roughness: 0.42,
+    emissive: 0x263449, emissiveIntensity: 0.55
+  }),
   dark: new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.6, metalness: 0.2 }),
+  // Couro do chapéu pirata: o preto da calça (0x1e293b) colava no fundo e
+  // apagava a copa/aba; marrom com emissive quente dá silhueta ao chapéu.
+  leather: new THREE.MeshStandardMaterial({
+    color: 0x7a4632, metalness: 0.08, roughness: 0.55,
+    emissive: 0x2a130c, emissiveIntensity: 0.55
+  }),
   crest: new THREE.MeshStandardMaterial({ color: 0xc02638, roughness: 0.5 }),
   glass: new THREE.MeshStandardMaterial({
     color: 0xdff4ff, transparent: true, opacity: 0.28, roughness: 0.08, metalness: 0, depthWrite: false
@@ -38,48 +50,67 @@ const MAT_SHARED = {
 // Geometrias dos acessórios de cabeça/costas. Nenhuma cópia por personagem:
 // os builders só montam Groups de meshes com estas peças e materiais de módulo
 // ou os materiais tingidos da skin (camisa/calça/tênis do bean).
+// Cabeça no espaço do hatGroup (origem em y 1.34): centro em (0, -0.30, 0),
+// raios (0.335, 0.315, 0.322). Olhos: topo em y -0.156; sobrancelhas até
+// y -0.06; frente dos olhos/brilhos em z -0.347/-0.374. Todo acessório de
+// cabeça é montado para ficar ACIMA de y -0.06 (mundo 1.28) ou aberto na
+// frente, nunca como concha fechada em volta do rosto.
+const HEAD_SCALE = [1, 0.94, 0.96];
 const ACC_GEO = {
-  dome: new THREE.SphereGeometry(0.36, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-  domeBig: new THREE.SphereGeometry(0.375, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
-  band: new THREE.CylinderGeometry(0.355, 0.365, 0.17, 18, 1, true),
-  brim: new THREE.BoxGeometry(0.3, 0.035, 0.34),
-  tail: new THREE.BoxGeometry(0.09, 0.36, 0.03),
-  plate: new THREE.BoxGeometry(0.2, 0.11, 0.035),
-  lens: new THREE.BoxGeometry(0.46, 0.2, 0.12),
-  frame: new THREE.BoxGeometry(0.54, 0.27, 0.06),
-  antenna: new THREE.CylinderGeometry(0.018, 0.018, 0.3, 6),
+  // Calotas que abraçam o elipsoide da cabeça (mesma escala, raio 0.35/0.36
+  // = folga de 0.012–0.015): param em theta 0.235π (y local -0.055, acima das
+  // sobrancelhas), nunca descem sobre os olhos.
+  capDome: new THREE.SphereGeometry(0.35, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.235),
+  // Faixa/anel de latitude: tira fina na mesma esfera, theta 0.16π–0.24π
+  // (y -0.052 a -0.002), 0.012 acima da calota — sem z-fighting.
+  band: new THREE.SphereGeometry(0.362, 24, 4, 0, Math.PI * 2, Math.PI * 0.16, Math.PI * 0.08),
+  // Faixa baixa (bandana do pirata): theta 0.25π–0.33π = y -0.127 a -0.059,
+  // logo abaixo da aba do chapéu e acima do topo dos olhos (-0.156).
+  bandLow: new THREE.SphereGeometry(0.362, 24, 4, 0, Math.PI * 2, Math.PI * 0.25, Math.PI * 0.08),
+  capBrim: new THREE.CylinderGeometry(0.26, 0.26, 0.04, 24, 1, false, Math.PI * 0.5, Math.PI),
+  button: new THREE.SphereGeometry(0.05, 10, 8),
+  plate: new THREE.BoxGeometry(0.2, 0.08, 0.035),
+  tail: new THREE.BoxGeometry(0.08, 0.34, 0.03),
+  visorGlow: new THREE.TorusGeometry(0.225, 0.018, 8, 24, 2.4),
+  antenna: new THREE.CylinderGeometry(0.018, 0.018, 0.26, 8),
+  antennaBase: new THREE.CylinderGeometry(0.055, 0.07, 0.05, 12),
   tip: new THREE.SphereGeometry(0.045, 10, 8),
-  nasal: new THREE.BoxGeometry(0.09, 0.26, 0.04),
-  slit: new THREE.BoxGeometry(0.3, 0.055, 0.03),
-  crest: new THREE.BoxGeometry(0.05, 0.2, 0.52),
-  collar: new THREE.TorusGeometry(0.3, 0.05, 8, 20),
-  glassBall: new THREE.SphereGeometry(0.43, 20, 14),
-  horn: new THREE.ConeGeometry(0.09, 0.44, 10),
+  earPod: new THREE.CylinderGeometry(0.07, 0.07, 0.05, 14),
+  // Elmo: calota em theta 0.26π (borda em y -0.036, acima das sobrancelhas,
+  // raio 0.281) + saia lateral/traseira com abertura frontal de ~109°.
+  helmDome: new THREE.SphereGeometry(0.385, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.26),
+  helmSkirt: new THREE.SphereGeometry(0.385, 28, 12, Math.PI * 1.5 + 0.95, Math.PI * 2 - 1.9, Math.PI * 0.26, Math.PI * 0.34),
+  helmRim: new THREE.TorusGeometry(0.281, 0.02, 8, 32),
+  crestKnight: new THREE.BoxGeometry(0.05, 0.26, 0.5),
+  crescent: new THREE.TorusGeometry(0.16, 0.035, 8, 20, Math.PI * 1.25),
+  collar: new THREE.TorusGeometry(0.37, 0.04, 10, 32),
+  glassBall: new THREE.SphereGeometry(0.4, 24, 16),
+  horn: new THREE.ConeGeometry(0.085, 0.42, 12),
   blade: new THREE.BoxGeometry(0.07, 0.85, 0.03),
   handle: new THREE.CylinderGeometry(0.035, 0.035, 0.22, 8),
   guard: new THREE.TorusGeometry(0.07, 0.03, 6, 14),
-  tank: new THREE.CylinderGeometry(0.11, 0.11, 0.42, 12),
-  tankCap: new THREE.ConeGeometry(0.11, 0.12, 12),
-  nozzle: new THREE.CylinderGeometry(0.05, 0.085, 0.12, 10),
-  pack: new THREE.BoxGeometry(0.3, 0.34, 0.1),
-  shieldFace: new THREE.CylinderGeometry(0.34, 0.34, 0.05, 24),
-  shieldRim: new THREE.TorusGeometry(0.34, 0.045, 8, 28),
-  shieldBoss: new THREE.SphereGeometry(0.11, 12, 10),
-  wingBlade: new THREE.BoxGeometry(0.09, 0.55, 0.03),
-  cape: new THREE.BoxGeometry(0.62, 0.85, 0.04),
-  capeCollar: new THREE.BoxGeometry(0.44, 0.12, 0.06),
-  button: new THREE.SphereGeometry(0.06, 10, 8),
-  brimDisc: new THREE.CylinderGeometry(0.53, 0.55, 0.05, 20),
-  trim: new THREE.TorusGeometry(0.53, 0.022, 6, 28),
+  tank: new THREE.CylinderGeometry(0.1, 0.1, 0.4, 14),
+  tankCap: new THREE.ConeGeometry(0.1, 0.12, 14),
+  nozzle: new THREE.CylinderGeometry(0.045, 0.08, 0.12, 10),
+  pack: new THREE.BoxGeometry(0.28, 0.34, 0.1),
+  shieldFace: new THREE.CylinderGeometry(0.32, 0.32, 0.05, 24),
+  shieldRim: new THREE.TorusGeometry(0.32, 0.045, 8, 28),
+  shieldBoss: new THREE.SphereGeometry(0.1, 12, 10),
+  wingBlade: new THREE.BoxGeometry(0.085, 0.48, 0.035),
+  wingJoint: new THREE.SphereGeometry(0.07, 12, 10),
+  cape: new THREE.BoxGeometry(0.78, 0.88, 0.04),
+  capeCollar: new THREE.BoxGeometry(0.46, 0.12, 0.06),
+  brimDisc: new THREE.CylinderGeometry(0.48, 0.5, 0.045, 28),
+  trim: new THREE.TorusGeometry(0.495, 0.022, 8, 32),
+  hatCrown: new THREE.SphereGeometry(0.38, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.27),
   emblem: new THREE.SphereGeometry(0.07, 10, 8),
-  flap: new THREE.BoxGeometry(0.16, 0.28, 0.035),
-  crescent: new THREE.TorusGeometry(0.16, 0.035, 8, 20, Math.PI * 1.25),
-  wizardCone: new THREE.ConeGeometry(0.34, 0.72, 18),
-  wizardTip: new THREE.ConeGeometry(0.11, 0.34, 12),
-  wizardBrim: new THREE.CylinderGeometry(0.52, 0.54, 0.04, 20),
-  wizardBand: new THREE.TorusGeometry(0.3, 0.035, 8, 22),
-  iceHorn: new THREE.ConeGeometry(0.07, 0.5, 10),
-  furCap: new THREE.SphereGeometry(0.3, 16, 12),
+  patch: new THREE.CylinderGeometry(0.105, 0.105, 0.045, 20),
+  wizardCone: new THREE.ConeGeometry(0.3, 0.62, 22),
+  wizardTip: new THREE.ConeGeometry(0.09, 0.28, 14),
+  wizardBrim: new THREE.CylinderGeometry(0.48, 0.5, 0.04, 28),
+  wizardBand: new THREE.TorusGeometry(0.288, 0.028, 8, 26),
+  iceHorn: new THREE.ConeGeometry(0.07, 0.46, 12),
+  furCap: new THREE.SphereGeometry(0.36, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.27),
   halo: new THREE.TorusGeometry(0.24, 0.035, 10, 28),
   gem: new THREE.OctahedronGeometry(0.05, 0)
 };
@@ -94,158 +125,214 @@ function accMesh(geo, mat, x = 0, y = 0, z = 0) {
 // Todos montados relativos ao centro da cabeça (origem do hatGroup fica no
 // topo dela; filhos usam y negativo para descer até o centro/rosto).
 
+// Boné: cúpula maior que a cabeça assentada no topo (borda em y -0.093,
+// acima dos olhos/sobrancelhas), aba meia-lua para a frente (-Z) e botão no topo.
 function buildCap(mats) {
   const g = new THREE.Group();
-  g.add(accMesh(ACC_GEO.dome, mats.shirt, 0, -0.32, 0));
-  const brim = accMesh(ACC_GEO.brim, mats.shoes, 0, -0.18, 0.38);
-  brim.rotation.x = -0.3; // aba para trás
+  const dome = accMesh(ACC_GEO.capDome, mats.shirt, 0, -0.3, 0);
+  dome.scale.set(...HEAD_SCALE);
+  g.add(dome);
+  // Aba presa sob a borda da cúpula: borda reta em z -0.2 (dentro da calota,
+  // raio 0.226) e frente em z -0.46.
+  const brim = accMesh(ACC_GEO.capBrim, mats.shoes, 0, -0.07, -0.2);
+  brim.rotation.x = -0.12; // frente da aba cai de leve
   g.add(brim);
-  g.add(accMesh(ACC_GEO.button, mats.shoes, 0, 0.03, 0));
+  g.add(accMesh(ACC_GEO.button, mats.shoes, 0, 0.04, 0));
   return g;
 }
 
+// Ninja: capuz de pano no topo (calota raio 0.35) + faixa de latitude no
+// mesmo elipsoide (raio 0.362, y -0.052..-0.002, acima das sobrancelhas),
+// placa metálica embutida na frente da faixa e pontas da faixa saindo das
+// costas da faixa e descendo junto à nuca.
 function buildNinja(mats) {
   const g = new THREE.Group();
-  g.add(accMesh(ACC_GEO.band, mats.shirt, 0, -0.16, 0));
-  g.add(accMesh(ACC_GEO.plate, MAT_SHARED.steel, 0, -0.16, -0.345));
+  const hood = accMesh(ACC_GEO.capDome, mats.shirt, 0, -0.3, 0);
+  hood.scale.set(...HEAD_SCALE);
+  g.add(hood);
+  const band = accMesh(ACC_GEO.band, mats.shirt, 0, -0.3, 0);
+  band.scale.set(...HEAD_SCALE);
+  g.add(band);
+  g.add(accMesh(ACC_GEO.plate, MAT_SHARED.steel, 0, -0.03, -0.215));
   for (const side of [-1, 1]) {
-    const tail = accMesh(ACC_GEO.tail, mats.shoes, side * 0.1, -0.37, 0.33);
-    tail.rotation.set(0.18, 0, -side * 0.12);
+    const tail = accMesh(ACC_GEO.tail, mats.shoes, side * 0.07, -0.22, 0.30);
+    tail.rotation.set(-0.42, 0, side * 0.1);
     g.add(tail);
   }
   return g;
 }
 
+// Visor cyber: faixa escura na testa (mesmo anel de latitude, acima das
+// sobrancelhas), arco neon na frente da faixa, pods nas têmporas e antena
+// central (x = 0) no topo da cabeça. A região dos olhos fica livre.
 function buildVisor() {
   const g = new THREE.Group();
-  g.add(accMesh(ACC_GEO.frame, MAT_SHARED.dark, 0, -0.27, -0.26));
-  g.add(accMesh(ACC_GEO.lens, MAT_SHARED.visor, 0, -0.27, -0.315));
-  const antenna = accMesh(ACC_GEO.antenna, MAT_SHARED.steel, 0.26, 0.08, -0.04);
-  antenna.rotation.z = -0.35;
-  g.add(antenna);
-  g.add(accMesh(ACC_GEO.tip, MAT_SHARED.visor, 0.31, 0.22, -0.04));
+  const band = accMesh(ACC_GEO.band, MAT_SHARED.dark, 0, -0.3, 0);
+  band.scale.set(...HEAD_SCALE);
+  g.add(band);
+  const glow = new THREE.Group();
+  glow.position.y = -0.03;
+  const arc = accMesh(ACC_GEO.visorGlow, MAT_SHARED.visor, 0, 0, 0);
+  arc.rotation.x = Math.PI / 2;
+  arc.rotation.z = -Math.PI / 2 - 1.2;
+  arc.scale.set(1, 0.96, 1);
+  glow.add(arc);
+  g.add(glow);
+  for (const side of [-1, 1]) {
+    const pod = accMesh(ACC_GEO.earPod, MAT_SHARED.dark, side * 0.335, -0.3, 0);
+    pod.rotation.z = Math.PI / 2;
+    g.add(pod);
+    const podLight = accMesh(ACC_GEO.tip, MAT_SHARED.visor, side * 0.365, -0.3, 0);
+    podLight.scale.setScalar(0.55);
+    g.add(podLight);
+  }
+  g.add(accMesh(ACC_GEO.antennaBase, MAT_SHARED.steel, 0, 0.03, 0));
+  g.add(accMesh(ACC_GEO.antenna, MAT_SHARED.steel, 0, 0.18, 0));
+  g.add(accMesh(ACC_GEO.tip, MAT_SHARED.visor, 0, 0.33, 0));
   return g;
 }
 
+// Elmo aberto (cavaleiro): cúpula raio 0.385 + saia lateral/traseira com
+// abertura frontal de ~109°, aro na borda e crista vermelha central.
 function buildKnight() {
   const g = new THREE.Group();
-  g.add(accMesh(ACC_GEO.domeBig, MAT_SHARED.steel, 0, -0.33, 0));
-  const crest = accMesh(ACC_GEO.crest, MAT_SHARED.crest, 0, 0.05, 0.02);
-  crest.rotation.x = 0.08;
+  g.add(accMesh(ACC_GEO.helmDome, MAT_SHARED.steel, 0, -0.3, 0));
+  g.add(accMesh(ACC_GEO.helmSkirt, MAT_SHARED.steel, 0, -0.3, 0));
+  // Aro na borda da calota (y -0.036, raio 0.281): fecha a junta cúpula/saia.
+  const rim = accMesh(ACC_GEO.helmRim, MAT_SHARED.steel, 0, -0.036, 0);
+  rim.rotation.x = Math.PI / 2;
+  g.add(rim);
+  // Crista sagital: base em y -0.04 enterrada no topo da calota (topo y 0.085).
+  const crest = accMesh(ACC_GEO.crestKnight, MAT_SHARED.crest, 0, 0.09, 0.02);
+  crest.rotation.x = 0.04;
   g.add(crest);
-  g.add(accMesh(ACC_GEO.nasal, MAT_SHARED.steel, 0, -0.36, -0.355));
-  g.add(accMesh(ACC_GEO.slit, MAT_SHARED.dark, 0, -0.27, -0.365));
   return g;
 }
 
+// Capacete de astronauta: bolha de vidro raio 0.40 centrada na cabeça (o
+// rosto continua visível através do vidro), colar metálico na seção em que a
+// bolha encontra o tronco (y -0.431, raio 0.37) e antena inclinada apoiada na
+// superfície da bolha.
 function buildAstro(mats) {
   const g = new THREE.Group();
-  g.add(accMesh(ACC_GEO.glassBall, MAT_SHARED.glass, 0, -0.3, 0));
-  const collar = accMesh(ACC_GEO.collar, MAT_SHARED.steel, 0, -0.6, 0);
+  g.add(accMesh(ACC_GEO.glassBall, MAT_SHARED.glass, 0, -0.28, 0));
+  const collar = accMesh(ACC_GEO.collar, MAT_SHARED.steel, 0, -0.431, 0);
   collar.rotation.x = Math.PI / 2;
   g.add(collar);
-  const antenna = accMesh(ACC_GEO.antenna, mats.shoes, -0.24, 0.06, -0.1);
-  antenna.rotation.z = 0.4;
+  const antenna = accMesh(ACC_GEO.antenna, mats.shoes, 0.24, 0.1, -0.08);
+  antenna.rotation.z = -0.35;
   g.add(antenna);
-  g.add(accMesh(ACC_GEO.tip, mats.shoes, -0.29, 0.19, -0.1));
+  g.add(accMesh(ACC_GEO.tip, mats.shoes, 0.285, 0.228, -0.08));
   return g;
 }
 
+// Chifres do dragão: par simétrico saindo do topo da cabeça (base enterrada
+// no alto do crânio, sem esferas soltas junto às têmporas).
 function buildHorns(mats) {
   const g = new THREE.Group();
   for (const side of [-1, 1]) {
-    const horn = accMesh(ACC_GEO.horn, mats.shoes, side * 0.26, -0.02, 0);
-    horn.rotation.z = -side * 0.55;
-    horn.rotation.x = -0.15;
+    const horn = accMesh(ACC_GEO.horn, mats.shoes, side * 0.2, 0.04, -0.02);
+    horn.rotation.z = -side * 0.42;
+    horn.rotation.x = -0.25;
     g.add(horn);
-    const base = accMesh(ACC_GEO.tip, mats.shoes, side * 0.22, -0.1, 0);
-    base.scale.setScalar(1.5);
-    g.add(base);
   }
   return g;
 }
 
-// Tricórnio pirata: copa baixa, aba larga virada com filete dourado e
-// emblema branco na frente.
+// Chapéu pirata: bandana vermelha (faixa baixa no elipsoide da cabeça, logo
+// abaixo da aba), copa baixa raio 0.38 assentada na aba, aba larga em y -0.03
+// com filete dourado na borda, emblema na frente da copa e tapa-olho sólido
+// em z -0.39 (0.02 à frente do globo do olho, com os brilhos por dentro).
 function buildPirate(mats) {
   const g = new THREE.Group();
-  g.add(accMesh(ACC_GEO.dome, mats.pants, 0, -0.34, 0));
-  const brim = accMesh(ACC_GEO.brimDisc, mats.pants, 0, -0.12, 0);
-  brim.rotation.x = 0.06;
-  g.add(brim);
-  const trim = accMesh(ACC_GEO.trim, CROWN_GOLD_MAT, 0, -0.1, 0);
-  trim.rotation.x = Math.PI / 2 + 0.06;
+  const bandana = accMesh(ACC_GEO.bandLow, mats.shirt, 0, -0.3, 0);
+  bandana.scale.set(...HEAD_SCALE);
+  g.add(bandana);
+  g.add(accMesh(ACC_GEO.hatCrown, MAT_SHARED.leather, 0, -0.3, 0));
+  g.add(accMesh(ACC_GEO.brimDisc, MAT_SHARED.leather, 0, -0.03, 0));
+  const trim = accMesh(ACC_GEO.trim, CROWN_GOLD_MAT, 0, -0.012, 0);
+  trim.rotation.x = Math.PI / 2;
   g.add(trim);
-  const emblem = accMesh(ACC_GEO.emblem, MAT_SHARED.steel, 0, -0.14, -0.5);
-  emblem.scale.set(1.4, 1, 0.4);
+  const emblem = accMesh(ACC_GEO.emblem, CROWN_GOLD_MAT, 0, -0.01, -0.27);
+  emblem.scale.set(1.4, 1.4, 0.5);
   g.add(emblem);
+  // Tapa-olho colado no rosto: o olho termina em z -0.347 e os brilhos em
+  // z -0.374/-0.364; o disco precisa passar de -0.374 para não deixar o brilho
+  // furar por cima. Espessura 0.045*1.7 = 0.0765 em z -0.338 → frente -0.376,
+  // verso -0.300 encostando na pele (superfície em z ≈ -0.296 em x 0.125).
+  // Raio 0.105 com escala 1.08/1.15 cobre o olho inteiro sem sobrar.
+  const patch = accMesh(ACC_GEO.patch, MAT_SHARED.dark, 0.125, -0.26, -0.338);
+  patch.rotation.x = Math.PI / 2;
+  patch.scale.set(1.08, 1.7, 1.15);
+  g.add(patch);
   return g;
 }
 
-// Elmo kabuto: tigela de aço, abas de pescoço nas laterais/trás e a meia-lua
-// dourada em pé na frente (maedate), marca registrada do samurai.
+// Kabuto: mesmo elmo aberto do cavaleiro com a meia-lua dourada (maedate)
+// central; a base da lua afunda na calota (z -0.26) e só a ponta emerge.
 function buildSamurai() {
   const g = new THREE.Group();
-  g.add(accMesh(ACC_GEO.domeBig, MAT_SHARED.steel, 0, -0.33, 0));
-  for (const side of [-1, 1]) {
-    const flap = accMesh(ACC_GEO.flap, MAT_SHARED.steel, side * 0.32, -0.34, 0.08);
-    flap.rotation.z = -side * 0.4;
-    flap.rotation.x = 0.15;
-    g.add(flap);
-  }
-  const backFlap = accMesh(ACC_GEO.flap, MAT_SHARED.steel, 0, -0.34, 0.32);
-  backFlap.rotation.x = 0.35;
-  backFlap.scale.x = 1.8;
-  g.add(backFlap);
-  const crescent = accMesh(ACC_GEO.crescent, CROWN_GOLD_MAT, 0, 0.16, -0.06);
-  crescent.rotation.z = Math.PI * 0.87; // abertura da lua para baixo
+  g.add(accMesh(ACC_GEO.helmDome, MAT_SHARED.steel, 0, -0.3, 0));
+  g.add(accMesh(ACC_GEO.helmSkirt, MAT_SHARED.steel, 0, -0.3, 0));
+  const rim = accMesh(ACC_GEO.helmRim, MAT_SHARED.steel, 0, -0.036, 0);
+  rim.rotation.x = Math.PI / 2;
+  g.add(rim);
+  const crescent = accMesh(ACC_GEO.crescent, CROWN_GOLD_MAT, 0, 0.02, -0.26);
+  crescent.rotation.z = Math.PI * 0.87;
   g.add(crescent);
-  g.add(accMesh(ACC_GEO.slit, MAT_SHARED.dark, 0, -0.27, -0.365));
   return g;
 }
 
-// Chapéu cônico de mago: aba larga, faixa do tênis e ponta virada.
+// Chapéu de mago: aba em y -0.035 (mundo 1.305, acima das sobrancelhas), cone
+// apoiado na aba (pivô na base em y -0.05, inclinado 0.12) com faixa no pé do
+// cone dentro do mesmo grupo inclinado, e ponta curva no vértice.
 function buildWizard(mats) {
   const g = new THREE.Group();
-  const brim = accMesh(ACC_GEO.wizardBrim, mats.shirt, 0, -0.14, 0);
-  brim.rotation.x = 0.05;
-  g.add(brim);
-  const cone = accMesh(ACC_GEO.wizardCone, mats.shirt, 0, 0.18, 0);
-  cone.rotation.z = 0.12;
-  g.add(cone);
-  const tip = accMesh(ACC_GEO.wizardTip, mats.shirt, 0.14, 0.46, 0);
-  tip.rotation.z = 1.15;
-  g.add(tip);
-  const band = accMesh(ACC_GEO.wizardBand, mats.shoes, 0, -0.06, 0);
+  g.add(accMesh(ACC_GEO.wizardBrim, mats.shirt, 0, -0.035, 0));
+  const coneGroup = new THREE.Group();
+  coneGroup.position.y = -0.05;
+  coneGroup.rotation.z = 0.12;
+  coneGroup.add(accMesh(ACC_GEO.wizardCone, mats.shirt, 0, 0.31, 0));
+  const band = accMesh(ACC_GEO.wizardBand, mats.shoes, 0, 0.04, 0);
   band.rotation.x = Math.PI / 2;
-  g.add(band);
+  coneGroup.add(band);
+  g.add(coneGroup);
+  const tip = accMesh(ACC_GEO.wizardTip, mats.shirt, -0.143, 0.605, 0);
+  tip.rotation.z = 1.05;
+  g.add(tip);
   return g;
 }
 
-// Yeti: touca de pelo branco e par de chifres de gelo pontudos para os lados.
+// Yeti: touca de pelo como calota raio 0.36 no elipsoide da cabeça (borda em
+// y -0.071, acima das sobrancelhas) e chifres de gelo simétricos com base
+// enterrada no crânio.
 function buildYeti(mats) {
   const g = new THREE.Group();
-  const fur = accMesh(ACC_GEO.furCap, mats.skin, 0, -0.04, 0);
-  fur.scale.set(1, 0.55, 1);
+  const fur = accMesh(ACC_GEO.furCap, mats.skin, 0, -0.3, 0);
+  fur.scale.set(...HEAD_SCALE);
   g.add(fur);
   for (const side of [-1, 1]) {
-    const horn = accMesh(ACC_GEO.iceHorn, mats.pants, side * 0.27, 0.02, 0);
-    horn.rotation.z = -side * 0.5;
+    const horn = accMesh(ACC_GEO.iceHorn, mats.pants, side * 0.22, 0.02, 0);
+    horn.rotation.z = -side * 0.55;
     horn.rotation.x = -0.12;
     g.add(horn);
   }
   return g;
 }
 
-// Auréola dourada flutuante com três gemas ao redor do anel.
+// Auréola dourada inclinada para a câmera, com três gemas no próprio plano.
 function buildHalo() {
   const g = new THREE.Group();
-  const ring = accMesh(ACC_GEO.halo, CROWN_GOLD_MAT, 0, 0.16, 0);
+  const tilt = new THREE.Group();
+  tilt.position.y = 0.17;
+  tilt.rotation.x = -0.3;
+  g.add(tilt);
+  const ring = accMesh(ACC_GEO.halo, CROWN_GOLD_MAT, 0, 0, 0);
   ring.rotation.x = Math.PI / 2;
-  g.add(ring);
+  tilt.add(ring);
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * Math.PI * 2;
-    g.add(accMesh(ACC_GEO.gem, CROWN_GOLD_MAT, Math.cos(a) * 0.24, 0.16, Math.sin(a) * 0.24));
+    tilt.add(accMesh(ACC_GEO.gem, CROWN_GOLD_MAT, Math.cos(a) * 0.24, 0, Math.sin(a) * 0.24));
   }
   return g;
 }
@@ -264,23 +351,29 @@ function buildKatana() {
   return g;
 }
 
+// Mochila a jato centralizada em x = 0, assentada na curva do tronco: pack em
+// z 0.38 (face frontal 0.33, 2,5 cm dentro do tronco de raio 0.355; topo em
+// z 0.38 fica 6 cm atrás da superfície, sem flutuar) e tanques em ±0.18
+// (raio 0.10 → borda externa 0.28, livre do braço em x 0.285).
 function buildJetpack() {
   const g = new THREE.Group();
-  g.position.set(0, 0.8, 0.4);
+  g.position.set(0, 0.78, 0.38);
   g.add(accMesh(ACC_GEO.pack, MAT_SHARED.dark, 0, 0, 0));
   for (const side of [-1, 1]) {
-    g.add(accMesh(ACC_GEO.tank, MAT_SHARED.steel, side * 0.19, 0.02, 0.02));
-    g.add(accMesh(ACC_GEO.tankCap, MAT_SHARED.steel, side * 0.19, 0.29, 0.02));
-    g.add(accMesh(ACC_GEO.nozzle, MAT_SHARED.dark, side * 0.19, -0.27, 0.02));
+    g.add(accMesh(ACC_GEO.tank, MAT_SHARED.steel, side * 0.18, 0.02, 0.02));
+    g.add(accMesh(ACC_GEO.tankCap, MAT_SHARED.steel, side * 0.18, 0.28, 0.02));
+    g.add(accMesh(ACC_GEO.nozzle, MAT_SHARED.dark, side * 0.18, -0.27, 0.02));
     g.add(accMesh(ACC_GEO.tip, MAT_SHARED.visor, side * 0.08, 0.1, 0.06));
   }
   return g;
 }
 
+// Escudo redondo nas costas, inclinado; o centro fica a 0.01 da superfície
+// do tronco (x -0.28, z 0.26 → raio 0.382 contra 0.355 do tronco).
 function buildShield(mats) {
   const g = new THREE.Group();
-  g.position.set(-0.3, 0.8, 0.36);
-  g.rotation.y = 0.35;
+  g.position.set(-0.28, 0.82, 0.26);
+  g.rotation.y = 0.4;
   const face = accMesh(ACC_GEO.shieldFace, mats.shirt, 0, 0, 0);
   face.rotation.x = Math.PI / 2;
   g.add(face);
@@ -289,37 +382,39 @@ function buildShield(mats) {
   return g;
 }
 
+// Asas simétricas: articulação por lado na superfície das costas (x ±0.16,
+// y 0.86; com o tronco no y 0.86 a superfície fica em z ≈ 0.35, então a
+// articulação em z 0.35 fica meio encravada e as lâminas, de z 0.35 a 0.40,
+// nascem FORA do tronco — antes em z 0.29 ficavam enterradas e sumiam).
 function buildWings(mats) {
   const g = new THREE.Group();
   for (const side of [-1, 1]) {
     const wing = new THREE.Group();
-    wing.position.set(side * 0.16, 0.98, 0.32);
+    wing.position.set(side * 0.16, 0.86, 0.35);
+    wing.add(accMesh(ACC_GEO.wingJoint, MAT_SHARED.dark, 0, 0, 0));
     for (let i = 0; i < 3; i++) {
-      const blade = accMesh(
-        ACC_GEO.wingBlade,
-        mats.shoes,
-        side * (0.16 + i * 0.11),
-        0.2 - i * 0.07,
-        -i * 0.015
-      );
-      blade.rotation.z = side * (0.55 + i * 0.38);
+      const a = 0.5 + i * 0.35;
+      const blade = accMesh(ACC_GEO.wingBlade, mats.shoes, 0, 0, 0);
+      blade.scale.y = 1 + i * 0.12;
+      const half = 0.24 * blade.scale.y;
+      blade.position.set(side * Math.sin(a) * half, Math.cos(a) * half, i * 0.025);
+      blade.rotation.z = -side * a;
       wing.add(blade);
     }
-    const shoulder = accMesh(ACC_GEO.tip, MAT_SHARED.dark, 0, 0, 0);
-    shoulder.scale.setScalar(1.3);
-    wing.add(shoulder);
     g.add(wing);
   }
   return g;
 }
 
+// Capa centralizada em x = 0, pano atrás do tronco (z 0.36) e gola embutida
+// no encontro das costas com os ombros.
 function buildCape(mats) {
   const g = new THREE.Group();
-  g.position.set(0, 0.7, 0.36);
-  const cloth = accMesh(ACC_GEO.cape, mats.pants, 0, -0.1, 0);
+  g.position.set(0, 0.7, 0.34);
+  const cloth = accMesh(ACC_GEO.cape, mats.pants, 0, -0.1, 0.02);
   cloth.rotation.x = 0.1;
   g.add(cloth);
-  g.add(accMesh(ACC_GEO.capeCollar, mats.shoes, 0, 0.32, -0.02));
+  g.add(accMesh(ACC_GEO.capeCollar, mats.shoes, 0, 0.3, -0.02));
   return g;
 }
 
@@ -347,18 +442,28 @@ const BLOB_TEX = createBlobTexture();
 // ganha só os meshes (para ter o próprio hatGroup girando), nunca cópias de
 // geometria/material — zero vazamento ao criar 16 bots + player.
 const CROWN_GEO = {
-  band: new THREE.CylinderGeometry(0.30, 0.34, 0.17, 10, 1),
-  spike: new THREE.ConeGeometry(0.085, 0.34, 4, 1),
-  gem: new THREE.OctahedronGeometry(0.085, 0)
+  // Aro com parede dupla (externa + interna) de 28 lados, centrado em y -0.05
+  // (mundo 1.29): base raio 0.325 em y -0.14 envolve a cabeça e topo raio
+  // 0.295 em y 0.04. Os aros toros superior/inferior fecham as bordas e as
+  // pontas nascem de DENTRO do toro superior (base em y 0.02, dentro do aro):
+  // nada de peça flutuando separada do aro.
+  bandOuter: new THREE.CylinderGeometry(0.295, 0.325, 0.18, 28, 1, true),
+  bandInner: new THREE.CylinderGeometry(0.262, 0.292, 0.18, 28, 1, true),
+  rimTop: new THREE.TorusGeometry(0.279, 0.03, 10, 32),
+  rimBottom: new THREE.TorusGeometry(0.31, 0.026, 10, 32),
+  spike: new THREE.ConeGeometry(0.082, 0.3, 4, 1),
+  gem: new THREE.OctahedronGeometry(0.075, 0)
 };
 
 const CROWN_GOLD_MAT = new THREE.MeshStandardMaterial({
   color: 0xffc83b,
-  metalness: 0.75,
-  roughness: 0.25,
+  metalness: 0.5,
+  roughness: 0.3,
   emissive: 0x6b3f00,
   emissiveIntensity: 0.55,
-  flatShading: true
+  flatShading: true,
+  // Parede interna do aro visível quando a câmera olha o topo/por dentro.
+  side: THREE.DoubleSide
 });
 
 const CROWN_GEM_MAT = new THREE.MeshStandardMaterial({
@@ -370,34 +475,52 @@ const CROWN_GEM_MAT = new THREE.MeshStandardMaterial({
   flatShading: true
 });
 
-// Coroa facetada procedural: aro de 10 lados, 8 pontas piramidais de 4 lados
-// na borda superior e 4 cristais octaédricos nas faces frente/trás/esq/dir.
+// Coroa do Rei Supremo: aro sólido de parede dupla com aros toros selando
+// topo e base, 8 pontas piramidais nascidas do toro superior e 4 cristais
+// encravados nas faces. Antes o aro era um cilindro aberto de face simples e
+// as pontas/gemas ficavam soltas ao redor — lia como coroa fragmentada.
 export function buildCrownMesh() {
   const crown = new THREE.Group();
 
-  const band = new THREE.Mesh(CROWN_GEO.band, CROWN_GOLD_MAT);
+  // Aro: parede externa + interna no mesmo grupo, centrado em y -0.05
+  // (mundo 1.29), de y -0.14 a 0.04.
+  const band = new THREE.Group();
+  band.position.y = -0.05;
+  band.add(new THREE.Mesh(CROWN_GEO.bandOuter, CROWN_GOLD_MAT));
+  band.add(new THREE.Mesh(CROWN_GEO.bandInner, CROWN_GOLD_MAT));
+  const rimTop = new THREE.Mesh(CROWN_GEO.rimTop, CROWN_GOLD_MAT);
+  rimTop.position.y = 0.09; // mundo 0.04: fecha a borda superior do aro
+  rimTop.rotation.x = Math.PI / 2;
+  band.add(rimTop);
+  const rimBottom = new THREE.Mesh(CROWN_GEO.rimBottom, CROWN_GOLD_MAT);
+  rimBottom.position.y = -0.09; // mundo -0.14: fecha a borda inferior
+  rimBottom.rotation.x = Math.PI / 2;
+  band.add(rimBottom);
   crown.add(band);
 
+  // Pontas piramidais de 4 lados: base em y 0.02 (2 cm dentro do toro
+  // superior, que ocupa y 0.01..0.07) e ápice em y 0.32; o vértice da base
+  // aponta para fora no raio 0.255 (cobre 0.173..0.337, cruzando o aro).
   for (let i = 0; i < 8; i++) {
     const angle = (i / 8) * Math.PI * 2;
     const spike = new THREE.Mesh(CROWN_GEO.spike, CROWN_GOLD_MAT);
-    spike.position.set(Math.sin(angle) * 0.24, 0.22, Math.cos(angle) * 0.24);
+    spike.position.set(Math.sin(angle) * 0.255, 0.17, Math.cos(angle) * 0.255);
     spike.rotation.y = angle;
     crown.add(spike);
   }
 
   // [x, z, escala radial X, escala radial Z] — frente (-Z), trás (+Z),
-  // esquerda (-X) e direita (+X). O achatamento no eixo radial encrava o
-  // cristal no aro em vez de deixá-lo solto.
+  // esquerda (-X) e direita (+X), na altura do centro do aro (y -0.05,
+  // raio 0.31). O achatamento radial encrava o cristal no aro.
   const gems = [
-    [0, -0.335, 1, 0.55],
-    [0, 0.335, 1, 0.55],
-    [-0.335, 0, 0.55, 1],
-    [0.335, 0, 0.55, 1]
+    [0, -0.305, 1, 0.55],
+    [0, 0.305, 1, 0.55],
+    [-0.305, 0, 0.55, 1],
+    [0.305, 0, 0.55, 1]
   ];
   for (const [x, z, sx, sz] of gems) {
     const gem = new THREE.Mesh(CROWN_GEO.gem, CROWN_GEM_MAT);
-    gem.position.set(x, 0, z);
+    gem.position.set(x, -0.05, z);
     gem.scale.set(sx, 1, sz);
     crown.add(gem);
   }
@@ -559,7 +682,6 @@ export function createBean(color, isPlayer = false) {
     yeti: buildYeti(mats),
     halo: buildHalo()
   };
-  hats.crown.position.y = 0.08;
   for (const hat of Object.values(hats)) {
     hat.visible = false;
     hatGroup.add(hat);
@@ -820,12 +942,29 @@ export function updateBean(bean, dt, opts) {
 // Troca de skin em runtime: tinge pele/camisa/calça/tênis (e luvas, na cor
 // do tênis) e alterna os acessórios de cabeça e costas. A faixa neon do dash
 // segue a cor do rastro da skin e assume na hora o estado acesa/apagada.
+// Cor do rosto: corpo muito escuro (Dragão Neon 0x1a1625, Ninja 0x1b202c)
+// deixava cabeça e olhos pretos contra o cenário noturno. Puxa a cor da pele
+// para um mínimo de luminância linear só no material da cabeça (mesh do head
+// usa skinMat; tronco/braços/pernas continuam com as cores da skin).
+const _faceColor = new THREE.Color();
+const _FACE_MIN_LUM = 0.14;
+const _FACE_LIFT_TARGET = new THREE.Color(0x8a86b0);
+function readableFaceColor(hex, out) {
+  out.setHex(hex);
+  const lum = 0.2126 * out.r + 0.7152 * out.g + 0.0722 * out.b;
+  if (lum < _FACE_MIN_LUM) {
+    out.lerp(_FACE_LIFT_TARGET, (_FACE_MIN_LUM - lum) / _FACE_MIN_LUM);
+  }
+  return out;
+}
+
 export function applyBeanSkin(bean, skin) {
   if (!bean || !skin) return;
   bean.skinId = skin.id || null;
 
-  bean.skinMat.color.setHex(skin.body);
-  bean.skinMat.emissive.setHex(skin.body).multiplyScalar(bean.isPlayer ? 0.22 : 0.16);
+  readableFaceColor(skin.body, _faceColor);
+  bean.skinMat.color.copy(_faceColor);
+  bean.skinMat.emissive.copy(_faceColor).multiplyScalar(bean.isPlayer ? 0.22 : 0.16);
   bean.shirtMat.color.setHex(skin.shirt);
   bean.shirtMat.emissive.setHex(skin.shirt).multiplyScalar(bean.isPlayer ? 0.18 : 0.12);
   bean.pantsMat.color.setHex(skin.pants);
@@ -846,6 +985,15 @@ export function applyBeanSkin(bean, skin) {
   for (const [key, back] of Object.entries(bean.backs)) {
     back.visible = skin.back === key;
   }
+
+  // A bolha do astronauta (raio 0.40 centrada em y 1.06) cobre o alto das
+  // costas até y 0.66 e o jetpack a atravessava. No astronauta ele desce
+  // para a lombar (y 0.52); nas demais skins fica no meio das costas.
+  const jetpack = bean.backs.jetpack;
+  if (jetpack) {
+    if (skin.hat === 'astro') jetpack.position.set(0, 0.52, 0.38);
+    else jetpack.position.set(0, 0.78, 0.38);
+  }
 }
 
 // Retratos 3D das skins para os cards da tela de Customização. Usa o renderer
@@ -859,6 +1007,18 @@ const _thumbAces = (x) => {
 };
 const _thumbSrgb = (x) => (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055);
 
+// Câmera dos retratos: frontal, levemente elevada e deslocada para mostrar o
+// flanco. Exportada para o teste de enquadramento projetar os extremos de
+// todos os acessórios (topo do mago, asas, pés) contra o NDC.
+export function createThumbCamera(aspect) {
+  const cam = new THREE.PerspectiveCamera(30, aspect, 0.1, 30);
+  cam.position.set(0.35, 1.35, -4.95);
+  cam.lookAt(0, 0.98, 0);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  return cam;
+}
+
 export function renderSkinThumbnails(renderer, skins) {
   const out = {};
   if (!renderer || !Array.isArray(skins) || skins.length === 0) return out;
@@ -866,9 +1026,14 @@ export function renderSkinThumbnails(renderer, skins) {
   const W = 256;
   const H = 320;
   const thumbScene = new THREE.Scene();
-  const thumbCam = new THREE.PerspectiveCamera(32, W / H, 0.1, 30);
-  thumbCam.position.set(0.5, 1.44, -4.35);
-  thumbCam.lookAt(0, 1.02, 0);
+  // Enquadramento frontal levemente elevado vem de createThumbCamera: a
+  // 4.97 m com FOV vertical 30° o campo no plano do bean cobre y 0.98 ± 1.33
+  // (≈ -0.35..2.31) e ±1.06 em x, contendo o topo mais alto (chapéu do mago
+  // ≈ 2.03), os pés (≈ -0.05) e a envergadura das asas (x ≈ ±0.73) com
+  // margem equilibrada; o giro de 0.14 rad mais o offset de 0.35 em x
+  // revelam o flanco de leve.
+  const THUMB_YAW = 0.14;
+  const thumbCam = createThumbCamera(W / H);
 
   // Luz de estúdio: frontal quente, preenchimento ciano e contra-luz dourada
   // para separar chapéu e acessório de costas do fundo transparente.
@@ -886,7 +1051,7 @@ export function renderSkinThumbnails(renderer, skins) {
   if (bean.dashRing) bean.dashRing.visible = false;
   bean.stars.visible = false;
   bean.group.position.set(0, 0, 0);
-  bean.group.rotation.y = 0.48;
+  bean.group.rotation.y = THUMB_YAW;
   thumbScene.add(bean.group);
 
   let rt = null;
@@ -927,7 +1092,7 @@ export function renderSkinThumbnails(renderer, skins) {
       bean.hatGroup.rotation.y = 0;
       bean.hatGroup.position.y = 1.34;
       bean.group.position.set(0, 0, 0);
-      bean.group.rotation.set(0, 0.48, 0);
+      bean.group.rotation.set(0, THUMB_YAW, 0);
 
       renderer.setRenderTarget(rt);
       renderer.clear();

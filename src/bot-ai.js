@@ -5,6 +5,12 @@
 
 import { ARENA, PHYS, STORAGE } from './constants.js';
 
+// Limiares de altura derivados do corpo (PHYS.player.height = 1.15): obstáculo
+// cujo fundo passa disso dá para atravessar por baixo; topo até 0.1 acima do
+// corpo é alcançável pelo pulo. Fonte única — não repetir 1.15/1.25 aqui.
+const BODY_HEIGHT = PHYS.player.height;
+const JUMP_OVER_TOP = BODY_HEIGHT + 0.1;
+
 const BOT_BRAIN_KEY = STORAGE.botBrain || 'blockdash_bot_brain_v1';
 const BOT_ACTIONS = ['jump', 'dash', 'dodgeX', 'stayLow'];
 const DEFAULT_ACTION_WEIGHT = 1;
@@ -326,7 +332,7 @@ export function createBotAI({ walls, bots, onBrainChange = () => {} }) {
       if (
         !tb.bounce &&
         bot.grounded &&
-        (tTop <= 1.25 || (tb.laser && tLaserBottom <= 1.15) || tb.kind === 'holeBottom')
+        (tTop <= JUMP_OVER_TOP || (tb.laser && tLaserBottom <= BODY_HEIGHT) || tb.kind === 'holeBottom')
       ) {
         feasible.push('jump');
       }
@@ -334,7 +340,7 @@ export function createBotAI({ walls, bots, onBrainChange = () => {} }) {
         feasible.push('dash');
       }
       if (Math.abs(safeX - px) > 0.35) feasible.push('dodgeX');
-      if ((tb.laser && tLaserBottom > 1.15) || feasible.length === 0) feasible.push('stayLow');
+      if ((tb.laser && tLaserBottom > BODY_HEIGHT) || feasible.length === 0) feasible.push('stayLow');
 
       const kind = threat.wall.name || tb.kind || 'solid';
       action = selectBotAction(bot, kind, feasible);
@@ -364,7 +370,7 @@ export function createBotAI({ walls, bots, onBrainChange = () => {} }) {
       // altura do corpo (~1.15), passa por baixo de pé; se está baixo, a ação
       // sorteada do cérebro decide o pulo.
       const laserBottom = b.y - b.h / 2;
-      if (laserBottom > 1.15) return;
+      if (laserBottom > BODY_HEIGHT) return;
       if (threatGap < 2.5 && threatGap > -0.5 && bot.grounded && action === 'jump') {
         dec.jump = true;
       }
@@ -396,7 +402,7 @@ export function createBotAI({ walls, bots, onBrainChange = () => {} }) {
       // Espinho baixo se pula; o ponto do pulo vem do tempo de subida até
       // passar da altura do bloco, não de um número fixo. Espinho alto é
       // parede: só resta trocar de faixa (tratado em findSafeX).
-      if (top <= 1.25) {
+      if (top <= JUMP_OVER_TOP) {
         // Janela útil do pulo: subir até passar da altura do espinho antes do
         // contato. O 1.0 de folga cobre a latência de reação do bot.
         const lead = 0.11 * threat.wall.speed + 1.0;
