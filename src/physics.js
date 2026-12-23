@@ -63,15 +63,20 @@ export function createPhysics({
 
     if (ch.isPlayer) {
       audio.jump();
-      fx.dust(ch.pos, 8, 0xd8fbff);
-      fx.burst(ch.pos, 0x9ff8ff, 6, {
-        speed: 2.2,
-        up: 1.5,
+      // Pulo: nuvem de poeira + anel de faíscas que abre rente ao chão.
+      fx.dust(ch.pos, 12, 0xd8fbff);
+      fx.burst(ch.pos, 0x9ff8ff, 9, {
+        speed: 2.6,
+        up: 1.7,
         grav: -5,
         drag: 2.6,
-        life: 0.4,
-        size: 0.08,
+        life: 0.42,
+        size: 0.085,
         glow: true
+      });
+      fx.emit(ch.pos.x, ch.pos.y + 0.05, ch.pos.z, 0xffffff, {
+        speed: 0.4, up: 0.4, grav: -1.5, drag: 4,
+        life: 0.22, size: 0.2, glow: true
       });
     } else if (Math.abs(ch.pos.z - player.pos.z) < 24) {
       fx.dust(ch.pos, 2, ch.color);
@@ -107,7 +112,23 @@ export function createPhysics({
 
     if (ch.isPlayer) {
       audio.dash();
-      fx.dust(ch.pos, 9);
+      fx.dust(ch.pos, 14);
+      // Explosão curta de faíscas para trás (a direção do impulso é dx/dz).
+      fx.burst(_tmpVec.set(ch.pos.x, ch.pos.y + 0.5, ch.pos.z), ch.trailColor, 12, {
+        speed: 4.2,
+        up: 3.2,
+        grav: -7,
+        drag: 2.2,
+        life: 0.34,
+        size: 0.085,
+        glow: true,
+        vx: -dx * 4.5,
+        vz: -dz * 4.5
+      });
+      fx.emit(ch.pos.x - dx * 0.35, ch.pos.y + 0.55, ch.pos.z - dz * 0.35, 0xffffff, {
+        speed: 0.3, up: 0.3, grav: 0, drag: 5,
+        life: 0.2, size: 0.26, glow: true
+      });
       state.shake = Math.max(state.shake, 0.2);
       state.fovKick = Math.max(state.fovKick, 3.4);
     }
@@ -179,8 +200,18 @@ export function createPhysics({
     }
 
     const wp = _tmpVec.set(b.x, b.y, wall.group.position.z + b.z);
-    fx.shards(wp, 0xffc23a, 18);
-    fx.burst(wp, 0xfff3c4, 8, {
+    // Estilhaços de ouro + lascas de cristal claras + clarão aditivo no centro.
+    fx.shards(wp, 0xffc23a, 26);
+    fx.shards(wp, 0xfff1c2, 8);
+    fx.burst(wp, 0x9fe8ff, 10, {
+      speed: 5.5,
+      up: 5,
+      life: 0.5,
+      size: 0.1,
+      glow: true,
+      vz: wall.speed * 0.35
+    });
+    fx.burst(wp, 0xfff3c4, 14, {
       speed: 9,
       up: 8,
       life: 0.45,
@@ -272,7 +303,13 @@ export function createPhysics({
             ch.isPlayer ? 3 : 1
           );
           // Mergulho do jogador levanta poeira/faísca por baixo do corpo.
-          if (ch.isPlayer) fx.dust(ch.pos, 2, 0xd8fbff);
+          if (ch.isPlayer) {
+            fx.dust(ch.pos, 3, 0xd8fbff);
+            fx.dashTrail(
+              ch.pos.x, ch.pos.y + 0.18, ch.pos.z,
+              0xffffff, ch.vel.x * inv, ch.vel.z * inv, 1
+            );
+          }
         }
       }
       ch.dashTime -= h;
@@ -509,9 +546,18 @@ export function createPhysics({
 
     if (grounded) {
       if (!ch.grounded && ch.isPlayer && ch.vel.y <= 0) {
-        // aterrissagem
+        // aterrissagem: poeira + anel de faíscas no ponto de contato
         audio.land();
-        fx.dust(ch.pos, 6);
+        fx.dust(ch.pos, 10);
+        fx.burst(ch.pos, 0xc8f4ff, 8, {
+          speed: 3.6,
+          up: 1.2,
+          grav: -4,
+          drag: 3,
+          life: 0.3,
+          size: 0.075,
+          glow: true
+        });
       }
       ch.grounded = true;
       ch.coyote = P.coyote;

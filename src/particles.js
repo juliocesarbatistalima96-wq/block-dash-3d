@@ -31,7 +31,9 @@ export function createParticles(scene) {
     return mat;
   }
 
-  const MAX = 300;
+  // Pool maior: pulo, dash, aterrissagem e quebra agora emitem mais lascas e
+  // faíscas ao mesmo tempo; 440 evita reciclar partículas ainda vivas.
+  const MAX = 440;
   for (let i = 0; i < MAX; i++) {
     const mesh = new THREE.Mesh(CHUNK_GEO, material(0xffffff, false));
     mesh.visible = false;
@@ -106,7 +108,7 @@ export function createParticles(scene) {
   }
 
   // Rastro curto do dash: partículas sem gravidade puxadas para trás.
-  function dashTrail(x, y, z, hex, dx, dz, count = 2) {
+  function dashTrail(x, y, z, hex, dx, dz, count = 3) {
     for (let i = 0; i < count; i++) {
       emit(x - dx * Math.random() * 0.35, y + (Math.random() - 0.35) * 0.55, z - dz * Math.random() * 0.35, hex, {
         speed: 0.22,

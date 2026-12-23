@@ -114,11 +114,14 @@ renderer.shadowMap.enabled = bootQuality.shadows !== 'off';
 renderer.shadowMap.type =
   bootQuality.shadows === 'basic' ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.2;
+// Exposição levemente abaixo de 1.2: o céu azul/roxo e as bordas neon da arena
+// já são claros; 1.08 mantém o branco do bloom sem estourar o dourado dos
+// quebráveis nem apagar as cores chapadas dos blocos sólidos.
+renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x04060d);
-scene.fog = new THREE.FogExp2(0x04060d, 0.014);
+scene.background = new THREE.Color(0x27308f);
+scene.fog = new THREE.FogExp2(0x27308f, 0.0085);
 
 const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 400);
 
@@ -126,16 +129,17 @@ const arenaRefs = buildArena(scene);
 const fx = createParticles(scene);
 fx.setDensity(bootQuality.particles);
 
-// Fundo/ambiente muda de matiz por onda. Valores escolhidos a olho; não são
-// dados de engine e podem ser ajustados sem tocar na física.
+// Fundo/ambiente muda de matiz por onda, acompanhando o céu azul → roxo →
+// rosa da arena (o domo cobre a tela; estes valores mandam no fog e no tom do
+// horizonte). Valores escolhidos a olho; não são dados de engine.
 const WAVE_BG = [
-  new THREE.Color(0x04060d), new THREE.Color(0x070614), new THREE.Color(0x04101a),
-  new THREE.Color(0x0b0514), new THREE.Color(0x02120f), new THREE.Color(0x0e0810),
-  new THREE.Color(0x040a1a), new THREE.Color(0x0a0412)
+  new THREE.Color(0x27308f), new THREE.Color(0x35258f), new THREE.Color(0x1c3a9e),
+  new THREE.Color(0x44229a), new THREE.Color(0x1f3f96), new THREE.Color(0x5a2a92),
+  new THREE.Color(0x2a2f9c), new THREE.Color(0x4a2a9c)
 ];
-// Céu vibrante do lobby: no menu o fundo puxa pro azul-índigo; ao começar a
-// partida o lerp devolve sozinho pro matiz da onda (sem corte seco).
-const MENU_SKY = new THREE.Color(0x0c1b3a);
+// Céu vibrante do lobby: azul-índigo luminoso; ao começar a partida o lerp
+// devolve sozinho pro matiz da onda (sem corte seco).
+const MENU_SKY = new THREE.Color(0x2b3fc0);
 const WAVE_HEMI = [
   new THREE.Color(0x3b6fa8), new THREE.Color(0x4a4f9e), new THREE.Color(0x3b8fa0),
   new THREE.Color(0x6a4ab0), new THREE.Color(0x3ba07a), new THREE.Color(0xa05a4a),
@@ -156,8 +160,10 @@ const composer = new EffectComposer(renderer);
 composer.setPixelRatio(Math.min(bootQuality.pixelRatio, window.devicePixelRatio || 1));
 composer.setSize(window.innerWidth, window.innerHeight);
 composer.addPass(new RenderPass(scene, camera));
-const BLOOM_BASE = 0.7;
-const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), BLOOM_BASE, 0.5, 0.62);
+// Bloom mais contido: o cenário agora é claro (céu azul/roxo, painéis e bordas
+// neon); limiar mais alto evita que o dourado dos quebráveis vire mancha.
+const BLOOM_BASE = 0.62;
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), BLOOM_BASE, 0.48, 0.72);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
@@ -377,14 +383,153 @@ const WALL_MAT = {
 };
 
 // Espinhos visuais em cima dos blocos vermelhos. Geometria compartilhada:
-// disposeWall não pode descartá-la por parede.
+// disposeWall não pode descartá-la por parede. Cada espinho ganha uma base
+// circular metálica (disco) para ler como peça aparafusada, não como cone solto.
 const SPIKE_GEO = new THREE.ConeGeometry(0.13, 0.38, 6);
+const SPIKE_BASE_GEO = new THREE.CylinderGeometry(0.19, 0.225, 0.07, 10);
+const SPIKE_BASE_MAT = new THREE.MeshStandardMaterial({
+  color: 0x3a1420,
+  emissive: 0x5a0a16,
+  emissiveIntensity: 0.5,
+  roughness: 0.42,
+  metalness: 0.7
+});
 const SPIKE_MAT = new THREE.MeshStandardMaterial({
   color: 0xff3648,
   emissive: 0xff1a2e,
   emissiveIntensity: 1.1,
   roughness: 0.3,
   metalness: 0.35
+});
+
+// ── Relevo dos blocos: prisma chanfrado + painel frontal + cristal + emissor ──
+// Prisma unitário (1×1×1) com bevel: o mesmo scale (w, h, d) de antes vale,
+// mas agora as arestas têm chanfro real em vez de um cubo cru.
+function chamferUnitGeo(bevel = 0.09, cut = 0.2) {
+  const e = 0.5 - bevel;
+  const c = cut;
+  const s = new THREE.Shape();
+  s.moveTo(-e + c, -e);
+  s.lineTo(e - c, -e);
+  s.lineTo(e, -e + c);
+  s.lineTo(e, e - c);
+  s.lineTo(e - c, e);
+  s.lineTo(-e + c, e);
+  s.lineTo(-e, e - c);
+  s.lineTo(-e, -e + c);
+  s.closePath();
+  const depth = 1 - bevel * 2;
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 1
+  });
+  geo.translate(0, 0, -depth / 2);
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  return geo;
+}
+
+// Painel frontal em relevo: material mais claro e emissivo, um tom acima do
+// corpo do bloco; a placa sobressai em Z e dá a leitura de "moldura 3D".
+const WALL_SOLID_PANEL_MATS = WALL_SOLID_COLORS.map(
+  (color) =>
+    new THREE.MeshStandardMaterial({
+      // Só 22% de branco: o painel fica um tom acima do corpo sem apagar a
+      // cor saturada contra o céu claro; emissivo contido para não estourar
+      // no bloom.
+      color: new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.22),
+      emissive: color,
+      emissiveIntensity: 0.46,
+      roughness: 0.24,
+      metalness: 0.3
+    })
+);
+
+// Textura do cristal rachado do bloco quebrável: lascas angulosas, fio branco
+// de reflexo e rachaduras escuras com núcleo dourado.
+function createCrystalTexture() {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, 'rgba(255, 250, 224, 0.95)');
+  grad.addColorStop(0.5, 'rgba(255, 214, 120, 0.72)');
+  grad.addColorStop(1, 'rgba(255, 168, 46, 0.9)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  // Lascas facetadas.
+  for (let i = 0; i < 10; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    g.fillStyle = `rgba(255, 255, 255, ${0.1 + Math.random() * 0.22})`;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + (Math.random() * 2 - 1) * 46, y + (Math.random() * 2 - 1) * 46);
+    g.lineTo(x + (Math.random() * 2 - 1) * 46, y - 20 - Math.random() * 24);
+    g.closePath();
+    g.fill();
+  }
+  // Rachaduras radiais partindo do centro.
+  g.lineCap = 'round';
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2 + Math.random() * 0.4;
+    let x = size / 2 + Math.cos(a) * 8;
+    let y = size / 2 + Math.sin(a) * 8;
+    g.strokeStyle = 'rgba(60, 26, 0, 0.95)';
+    g.lineWidth = 2.6;
+    g.beginPath();
+    g.moveTo(x, y);
+    for (let j = 0; j < 3; j++) {
+      x += Math.cos(a + (Math.random() - 0.5) * 0.9) * 22;
+      y += Math.sin(a + (Math.random() - 0.5) * 0.9) * 22;
+      g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+  g.strokeStyle = 'rgba(255, 246, 210, 0.9)';
+  g.lineWidth = 1;
+  g.beginPath();
+  g.moveTo(size * 0.16, size * 0.22);
+  g.lineTo(size * 0.42, size * 0.1);
+  g.stroke();
+  g.strokeStyle = 'rgba(92, 44, 0, 0.95)';
+  g.lineWidth = 7;
+  g.strokeRect(3.5, 3.5, size - 7, size - 7);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const crystalTex = createCrystalTexture();
+const CRYSTAL_MAT = new THREE.MeshStandardMaterial({
+  map: crystalTex,
+  color: 0xfff0b8,
+  emissive: 0xffc247,
+  emissiveIntensity: 0.9,
+  roughness: 0.08,
+  metalness: 0.1,
+  transparent: true,
+  opacity: 0.72,
+  depthWrite: false
+});
+
+// Emissores cilíndricos nas pontas dos lasers (cápsula metálica + anel neon).
+const EMITTER_GEO = new THREE.CylinderGeometry(0.085, 0.13, 0.3, 12);
+const EMITTER_RING_GEO = new THREE.TorusGeometry(0.135, 0.035, 8, 16);
+const EMITTER_MAT = new THREE.MeshStandardMaterial({
+  color: 0x2a2438,
+  emissive: 0xff2d6f,
+  emissiveIntensity: 0.8,
+  roughness: 0.35,
+  metalness: 0.8
+});
+const EMITTER_RING_MAT = new THREE.MeshBasicMaterial({
+  color: new THREE.Color(0xff9dc0).multiplyScalar(1.7)
 });
 
 function lineMat(hex, mult = 1.8) {
@@ -419,13 +564,13 @@ const WALL_LOOK = {
   laserHigh: { mat: WALL_MAT.laser, edge: null }
 };
 
-// Geometria base compartilhada por TODO bloco de parede: um cubo unitário e a
-// malha de arestas dele. O tamanho de cada bloco vem de mesh.scale — antes cada
-// bloco criava um BoxGeometry e um EdgesGeometry próprios, o que dava GC stutter
-// em onda cheia (até ~90 blocos por parede, várias paredes vivas) e impedia o
-// renderer de reaproveitar buffer de geometria entre blocos.
-const WALL_BOX_GEO = new THREE.BoxGeometry(1, 1, 1);
-const WALL_EDGE_GEO = new THREE.EdgesGeometry(WALL_BOX_GEO);
+// Geometria base compartilhada por TODO bloco de parede: prisma chanfrado
+// unitário (1×1×1) e a malha de arestas dele. O tamanho de cada bloco vem de
+// mesh.scale — nada de BoxGeometry por bloco (GC stutter e perda de
+// reaproveitamento de buffer). O limiar de 35° deixa só as arestas fortes no
+// contorno (os chanfros de 45° ficam de fora).
+const WALL_BOX_GEO = chamferUnitGeo(0.09, 0.2);
+const WALL_EDGE_GEO = new THREE.EdgesGeometry(WALL_BOX_GEO, 35);
 
 function createWall(data, speed, startZ = ARENA.spawnZ) {
   const group = new THREE.Group();
@@ -474,9 +619,38 @@ function createWall(data, speed, startZ = ARENA.spawnZ) {
         const core = new THREE.Mesh(WALL_BOX_GEO, WALL_MAT.laserCore);
         core.scale.set(0.985, 0.34, 0.3);
         cube.add(core);
+      } else if (look === null) {
+        // Bloco sólido: painel em relevo (mais claro/emissivo) sobressaindo em
+        // Z nas duas faces — dá a moldura/profundidade além do chanfro.
+        const panel = new THREE.Mesh(WALL_BOX_GEO, WALL_SOLID_PANEL_MATS[colorIndex]);
+        panel.scale.set(0.8, 0.84, 1.08);
+        cube.add(panel);
+      } else if (look === WALL_LOOK.break) {
+        // Quebrável: placa de cristal rachado translúcida nas duas faces.
+        for (const sz of [-1, 1]) {
+          const plate = new THREE.Mesh(WALL_BOX_GEO, CRYSTAL_MAT);
+          plate.scale.set(0.62, 0.66, 0.14);
+          plate.position.z = sz * 0.5;
+          plate.renderOrder = 2;
+          cube.add(plate);
+        }
       }
 
       holder.add(cube);
+    }
+
+    if (b.laser) {
+      // Emissores cilíndricos nas duas pontas do feixe: cápsula metálica com
+      // anel neon, colada na face lateral (dentro do vão jogável).
+      for (const sx of [-1, 1]) {
+        const emitter = new THREE.Mesh(EMITTER_GEO, EMITTER_MAT);
+        emitter.rotation.z = Math.PI / 2;
+        emitter.position.set(sx * (b.w / 2 - 0.06), 0, 0);
+        const ring = new THREE.Mesh(EMITTER_RING_GEO, EMITTER_RING_MAT);
+        ring.rotation.y = Math.PI / 2;
+        ring.position.set(sx * (b.w / 2 - 0.16), 0, 0);
+        holder.add(emitter, ring);
+      }
     }
 
     if (b.hazard) {
@@ -484,14 +658,15 @@ function createWall(data, speed, startZ = ARENA.spawnZ) {
       const rows = Math.max(1, Math.round(b.d / 0.55));
       for (let ix = 0; ix < cols; ix++) {
         for (let iz = 0; iz < rows; iz++) {
+          const sx = -b.w / 2 + (ix + 0.5) * (b.w / cols);
+          const sz = -b.d / 2 + (iz + 0.5) * (b.d / rows);
           const spike = new THREE.Mesh(SPIKE_GEO, SPIKE_MAT);
-          spike.position.set(
-            -b.w / 2 + (ix + 0.5) * (b.w / cols),
-            b.h / 2 + 0.17,
-            -b.d / 2 + (iz + 0.5) * (b.d / rows)
-          );
+          spike.position.set(sx, b.h / 2 + 0.17, sz);
           spike.castShadow = true;
           holder.add(spike);
+          const base = new THREE.Mesh(SPIKE_BASE_GEO, SPIKE_BASE_MAT);
+          base.position.set(sx, b.h / 2 + 0.03, sz);
+          holder.add(base);
         }
       }
     }
@@ -508,15 +683,17 @@ function createWall(data, speed, startZ = ARENA.spawnZ) {
       const faceZ = b.d / 2 + 0.19;
       for (let ix = 0; ix < faceCols; ix++) {
         for (let iy = 0; iy < faceRows; iy++) {
+          const fx = -b.w / 2 + (ix + 0.5) * (b.w / faceCols);
+          const fy = -b.h / 2 + (iy + 0.5) * (b.h / faceRows);
           const spike = new THREE.Mesh(SPIKE_GEO, SPIKE_MAT);
           spike.rotation.x = Math.PI / 2;
-          spike.position.set(
-            -b.w / 2 + (ix + 0.5) * (b.w / faceCols),
-            -b.h / 2 + (iy + 0.5) * (b.h / faceRows),
-            faceZ
-          );
+          spike.position.set(fx, fy, faceZ);
           spike.castShadow = true;
           holder.add(spike);
+          const base = new THREE.Mesh(SPIKE_BASE_GEO, SPIKE_BASE_MAT);
+          base.rotation.x = Math.PI / 2;
+          base.position.set(fx, fy, b.d / 2 + 0.035);
+          holder.add(base);
         }
       }
     }
@@ -530,8 +707,9 @@ function createWall(data, speed, startZ = ARENA.spawnZ) {
 
 function disposeWall(wall) {
   scene.remove(wall.group);
-  // Nenhuma geometria é descartada aqui: WALL_BOX_GEO, WALL_EDGE_GEO e SPIKE_GEO
-  // são compartilhadas por todas as paredes — dispose por parede destruiria as
+  // Nenhuma geometria é descartada aqui: WALL_BOX_GEO (prisma chanfrado),
+  // WALL_EDGE_GEO, SPIKE_GEO/SPIKE_BASE_GEO, EMITTER_GEO/EMITTER_RING_GEO são
+  // compartilhados por todas as paredes — dispose por parede destruiria as
   // seguintes. Materiais também são compartilhados e vivem até o fim da partida.
 }
 
@@ -727,6 +905,8 @@ const ui = {
   howtoModal: document.getElementById('howto-modal'),
   btnHowtoClose: document.getElementById('btn-howto-close'),
   hudAliveMax: document.getElementById('hud-alive-max'),
+  dashMeter: document.getElementById('dash-meter'),
+  dashFill: document.getElementById('dash-fill'),
   winWave: document.getElementById('win-wave'),
   winTime: document.getElementById('win-time'),
   winBest: document.getElementById('win-best'),
@@ -1070,7 +1250,7 @@ function triggerImpact() {
 }
 
 // updateHud roda todo frame; só toca no DOM quando o texto exibido muda.
-const hudCache = { alive: '', wave: '', time: '', best: '', gen: '' };
+const hudCache = { alive: '', wave: '', time: '', best: '', gen: '', dashState: '', dashFill: -1 };
 
 function setHudText(node, key, value) {
   if (hudCache[key] === value) return;
@@ -1154,6 +1334,19 @@ function eliminate(ch, cause) {
       size: 0.1,
       grav: -8,
       glow: true
+    });
+  } else {
+    // Faíscas claras e um clarão central para qualquer causa de eliminação.
+    fx.burst(burstAt, 0xffffff, 8, {
+      speed: 9,
+      up: 9,
+      life: 0.4,
+      size: 0.085,
+      grav: -9,
+      glow: true
+    });
+    fx.emit(ch.pos.x, ch.pos.y + 0.6, ch.pos.z, burstHex, {
+      speed: 0.3, up: 0.5, grav: 0, drag: 4, life: 0.3, size: 0.55, glow: true
     });
   }
 
@@ -3181,6 +3374,30 @@ function updateVisuals(dt) {
   // grafite escuro e não pulsa mais em emissivo.
   EDGE_MAT.hazard.color.copy(HAZARD_EDGE_BASE).multiplyScalar(1.7 + (hazardPulse - 0.8) * 1.1);
   SPIKE_MAT.emissiveIntensity = 1.05 + (hazardPulse - 0.8) * 0.9;
+  // Cristal do quebrável e emissores do laser respiram junto com o pulso.
+  CRYSTAL_MAT.emissiveIntensity = 0.82 + Math.sin(visualTime * 4.2) * 0.22;
+  EMITTER_MAT.emissiveIntensity = 0.7 + (pulse - 0.8) * 1.4;
+
+  // Barra de recarga do DASH no HUD (lê o cooldown real do jogador local).
+  // ready = pronto (ciano); cool = enchendo durante dashCd; air = dash aéreo
+  // já gasto e ainda no ar (espera pousar). Só toca no DOM quando o estado ou a
+  // fração (3 casas) muda.
+  if (ui.dashMeter && ui.dashFill) {
+    const cd = PHYS.dash.cooldown;
+    const airLocked = !player.grounded && player.dashUsed && player.dashCd <= 0;
+    const ratio = player.dashCd > 0 ? 1 - player.dashCd / cd : 1;
+    const fill = Math.max(0, Math.min(1, airLocked ? 1 : ratio));
+    const stateKey = airLocked ? 'air' : player.dashCd > 0 ? 'cool' : 'ready';
+    if (hudCache.dashState !== stateKey) {
+      hudCache.dashState = stateKey;
+      ui.dashMeter.dataset.state = stateKey;
+    }
+    const rounded = Math.round(fill * 1000) / 1000;
+    if (hudCache.dashFill !== rounded) {
+      hudCache.dashFill = rounded;
+      ui.dashFill.style.transform = `scaleX(${rounded.toFixed(3)})`;
+    }
+  }
 
   // Cada onda puxa o ambiente para um matiz diferente, de forma sutil; no
   // menu o céu é o azul-índigo vibrante do palco do lobby.

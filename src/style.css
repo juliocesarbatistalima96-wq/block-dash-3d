@@ -119,31 +119,58 @@ button {
   position: absolute;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 76px;
-  padding: 9px 14px 10px;
+  gap: 3px;
+  min-width: 84px;
+  padding: 10px 16px 11px;
   border: 1px solid var(--line);
-  border-radius: 10px;
-  background: linear-gradient(180deg, rgba(10, 24, 42, 0.82), rgba(4, 9, 18, 0.78));
-  backdrop-filter: blur(7px);
-  -webkit-backdrop-filter: blur(7px);
-  box-shadow: 0 0 22px rgba(46, 230, 255, 0.08);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(22, 42, 104, 0.82), rgba(8, 12, 38, 0.8));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow:
+    0 0 22px rgba(46, 230, 255, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.28);
+}
+
+/* Fita de acento no topo do cartão: leitura arcade, cor por contador. */
+.hud-box::before {
+  content: '';
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--cyan), transparent);
+  opacity: 0.85;
 }
 
 .hud-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 10px;
   letter-spacing: 0.22em;
-  color: var(--dim);
-  font-weight: 700;
+  color: #a8c8e6;
+  font-weight: 800;
+}
+
+.hud-ico {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  color: var(--cyan);
+  filter: drop-shadow(0 0 5px rgba(46, 230, 255, 0.6));
 }
 
 .hud-value {
   font-family: var(--mono);
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 26px;
+  font-weight: 800;
   line-height: 1;
-  color: #eaffff;
-  text-shadow: 0 0 14px rgba(46, 230, 255, 0.55);
+  color: #f2ffff;
+  text-shadow: 0 0 14px rgba(46, 230, 255, 0.55), 0 2px 0 rgba(0, 0, 0, 0.35);
 }
 
 .hud-value i {
@@ -154,9 +181,9 @@ button {
 }
 
 .hud-value.small {
-  font-size: 16px;
-  margin-top: 6px;
-  text-shadow: none;
+  font-size: 17px;
+  margin-top: 5px;
+  text-shadow: 0 0 10px rgba(255, 209, 102, 0.35);
 }
 
 .hud-alive {
@@ -222,6 +249,29 @@ button {
   text-align: center;
 }
 
+.hud-wave::before {
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+}
+
+.hud-wave .hud-label {
+  justify-content: center;
+  color: #ffe6a8;
+}
+
+.hud-wave .hud-ico {
+  color: var(--gold);
+  filter: drop-shadow(0 0 5px rgba(255, 209, 102, 0.65));
+}
+
+.hud-best::before {
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+}
+
+.hud-best .hud-ico {
+  color: var(--gold);
+  filter: drop-shadow(0 0 5px rgba(255, 209, 102, 0.65));
+}
+
 .hud-time {
   top: 18px;
   right: 18px;
@@ -280,6 +330,86 @@ button {
 
 .hud-mute.off {
   color: var(--pink);
+}
+
+/* Barra de recarga do DASH: pílula acima da dica de controles, na base
+   central. O preenchimento é um span com transform: scaleX (origin à
+   esquerda) escrito por updateVisuals; data-state troca a cor. */
+.dash-meter {
+  position: fixed;
+  bottom: calc(38px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px 5px 10px;
+  border: 1px solid rgba(46, 230, 255, 0.34);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(18, 34, 92, 0.84), rgba(6, 10, 34, 0.82));
+  box-shadow: 0 0 18px rgba(46, 230, 255, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+  z-index: 7;
+}
+
+.dash-meter-label {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  color: #bfe9ff;
+}
+
+.dash-meter-track {
+  position: relative;
+  width: 110px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(4, 10, 26, 0.8);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.dash-meter-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  transform-origin: left center;
+  transform: scaleX(1);
+  background: linear-gradient(90deg, #19b8ff, #7ff6ff 70%, #e8ffff);
+  box-shadow: 0 0 12px rgba(46, 230, 255, 0.75);
+  transition: background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.dash-meter[data-state='ready'] .dash-meter-label {
+  color: var(--cyan);
+  text-shadow: 0 0 8px rgba(46, 230, 255, 0.6);
+}
+
+.dash-meter[data-state='cool'] .dash-meter-fill {
+  background: linear-gradient(90deg, #b8650f, #ffb347 70%, #ffe2a8);
+  box-shadow: 0 0 10px rgba(255, 179, 71, 0.6);
+}
+
+.dash-meter[data-state='cool'] .dash-meter-label {
+  color: #ffcf8a;
+}
+
+.dash-meter[data-state='air'] .dash-meter-fill {
+  background: linear-gradient(90deg, #b3224f, #ff6a9a 70%, #ffd0de);
+  box-shadow: 0 0 10px rgba(255, 45, 111, 0.55);
+}
+
+.dash-meter[data-state='air'] .dash-meter-label {
+  color: #ff9dbb;
+}
+
+@media (pointer: coarse) {
+  .dash-meter {
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 /* Dica de teclas: fixa na base central da viewport, fora do fluxo do HUD.
@@ -765,17 +895,28 @@ button {
   background: rgba(10, 30, 50, 0.72);
   color: var(--text);
   cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+  transition:
+    transform 0.16s cubic-bezier(0.3, 1.5, 0.5, 1),
+    box-shadow 0.16s ease,
+    background 0.16s ease,
+    border-color 0.16s ease;
 }
 
 .btn:hover {
-  transform: translateY(-1px);
-  background: rgba(20, 52, 82, 0.85);
-  box-shadow: 0 0 28px rgba(46, 230, 255, 0.35);
+  transform: translateY(-2px);
+  background: rgba(24, 58, 102, 0.9);
+  border-color: rgba(120, 240, 255, 0.75);
+  box-shadow: 0 0 30px rgba(46, 230, 255, 0.4), 0 6px 16px rgba(0, 0, 0, 0.3);
 }
 
 .btn:active {
-  transform: translateY(1px) scale(0.99);
+  transform: translateY(1px) scale(0.96);
+  transition-duration: 0.06s;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 3px;
 }
 
 .btn.primary {
@@ -1243,16 +1384,19 @@ button {
   top: calc(86px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
-  padding: 6px 14px;
-  border: 1px solid rgba(255, 209, 102, 0.4);
+  padding: 7px 16px;
+  border: 1px solid rgba(255, 209, 102, 0.55);
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(10, 24, 42, 0.88), rgba(4, 9, 18, 0.85));
-  box-shadow: 0 0 18px rgba(255, 209, 102, 0.16);
+  background: linear-gradient(180deg, rgba(26, 34, 92, 0.92), rgba(8, 10, 36, 0.9));
+  box-shadow: 0 0 20px rgba(255, 209, 102, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 800;
   letter-spacing: 0.12em;
-  color: #ffe9a8;
+  color: #fff1c4;
+  text-shadow: 0 0 10px rgba(255, 209, 102, 0.45), 0 1px 0 rgba(0, 0, 0, 0.4);
   white-space: nowrap;
   pointer-events: none;
   z-index: 28;

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <meta name="theme-color" content="#04060d" />
+  <meta name="theme-color" content="#27308f" />
   <!-- Referrer exigido pelo embed do YouTube: sem ele o iframe chega sem origem
        e o player responde erro 153 em domínio de produção (Vercel). -->
   <meta name="referrer" content="strict-origin-when-cross-origin" />
@@ -19,24 +19,24 @@
     <!-- HUD -->
     <div id="hud" class="hidden">
       <div class="hud-box hud-alive">
-        <span class="hud-label">VIVOS</span>
+        <span class="hud-label"><svg class="hud-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7.5" r="3.4" fill="currentColor"/><path fill="currentColor" d="M4.5 20.5c1.2-3.9 4-5.9 7.5-5.9s6.3 2 7.5 5.9z"/></svg>VIVOS</span>
         <span class="hud-value"><b id="hud-alive">16</b><i id="hud-alive-max">/16</i></span>
       </div>
 
       <div id="kill-feed" class="kill-feed" aria-live="polite"></div>
 
       <div class="hud-box hud-wave">
-        <span class="hud-label">ONDA</span>
+        <span class="hud-label"><svg class="hud-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13.2 2 5 13.4h5.2L9.6 22 19 10.2h-5.4z"/></svg>ONDA</span>
         <span class="hud-value" id="hud-wave">1</span>
       </div>
 
       <div class="hud-box hud-time">
-        <span class="hud-label">TEMPO</span>
+        <span class="hud-label"><svg class="hud-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 0 0 0-19zm0 3a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z"/><path fill="currentColor" d="M11 7h2v5.4l3.6 2.1-1 1.7L11 13.4z"/></svg>TEMPO</span>
         <span class="hud-value"><b id="hud-time">0.0</b><i>s</i></span>
       </div>
 
       <div class="hud-box hud-best">
-        <span class="hud-label">RECORDE</span>
+        <span class="hud-label"><svg class="hud-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3h10v5.5a5 5 0 0 1-10 0z"/><path fill="currentColor" d="M7 4H4a3 3 0 0 0 3 3zM17 4h3a3 3 0 0 1-3 3z"/><rect fill="currentColor" x="11" y="13" width="2" height="4"/><rect fill="currentColor" x="8" y="18" width="8" height="2" rx="1"/></svg>RECORDE</span>
         <span class="hud-value small" id="hud-best">—</span>
       </div>
 
@@ -50,6 +50,12 @@
       </div>
 
       <div id="hud-mute" class="hud-mute">SOM ON</div>
+      <!-- Barra de recarga do DASH: fica logo acima da dica de controles, na
+           base central; data-state é ready / cool / air (ver updateVisuals). -->
+      <div id="dash-meter" class="dash-meter" data-state="ready" aria-hidden="true">
+        <span class="dash-meter-label">DASH</span>
+        <span class="dash-meter-track"><span id="dash-fill" class="dash-meter-fill"></span></span>
+      </div>
       <div id="hud-hint">WASD mover · ESPAÇO pular · ESPAÇO no ar / SHIFT dash · BOTÃO DIREITO gira a câmera · Q/E girar · C centralizar · ESC pausa</div>
     </div>
 
