@@ -1332,9 +1332,12 @@ export function renderSkinThumbnails(renderer, skins) {
               data[di] = data[di + 1] = data[di + 2] = data[di + 3] = 0;
               continue;
             }
-            data[di] = Math.round(_thumbSrgb(_thumbAces((pixels[si] / 255) * 1.2)) * 255);
-            data[di + 1] = Math.round(_thumbSrgb(_thumbAces((pixels[si + 1] / 255) * 1.2)) * 255);
-            data[di + 2] = Math.round(_thumbSrgb(_thumbAces((pixels[si + 2] / 255) * 1.2)) * 255);
+            // Ganho 1.0 (era 1.2): com as luzes do estúdio calibradas, o ×1.2
+            // empurrava o branco do urso/astronauta para o ombro da ACES e
+            // lavava o cinza do capacete do cavaleiro.
+            data[di] = Math.round(_thumbSrgb(_thumbAces((pixels[si] / 255) * 1.0)) * 255);
+            data[di + 1] = Math.round(_thumbSrgb(_thumbAces((pixels[si + 1] / 255) * 1.0)) * 255);
+            data[di + 2] = Math.round(_thumbSrgb(_thumbAces((pixels[si + 2] / 255) * 1.0)) * 255);
             data[di + 3] = a;
           }
         }
