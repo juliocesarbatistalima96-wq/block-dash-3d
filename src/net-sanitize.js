@@ -20,8 +20,17 @@ const SKIN_RE = /^[a-z0-9_-]+$/i;
 const NAME_RE = /^[A-Za-z0-9_]+$/;
 const CAUSE_SET = new Set(['void', 'laser', 'hazard', 'fence']);
 
+// Fonte única de verdade para o tamanho da sala: host + 15 clientes (slots 0..15).
+export const MAX_PLAYERS = 16;
+
 function finiteIn(value, limit) {
   return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limit;
+}
+
+// Normaliza o tamanho de sala vindo do chamador. Configuração inválida não
+// escapa do módulo: cai no teto real de 16 em vez de abrir faixa até 64.
+function roomSize(value, fallback = MAX_PLAYERS) {
+  return intIn(value, 2, MAX_PLAYERS) ?? fallback;
 }
 
 // Devolve o próprio inteiro quando está na faixa, ou null quando não está.
@@ -62,27 +71,26 @@ export function sanitizeMotion(msg) {
   };
 }
 
-export function sanitizeEntity(raw, maxPlayers) {
+export function sanitizeEntity(raw, maxPlayers = MAX_PLAYERS) {
   const motion = sanitizeMotion(raw);
   if (!motion) return null;
-  const slot = intIn(raw.slot, 0, maxPlayers - 1);
+  const size = roomSize(maxPlayers);
+  const slot = intIn(raw.slot, 0, size - 1);
   if (slot == null) return null;
   const id = shortString(raw.id, MAX_ID_LEN);
   return id ? { slot, id, ...motion } : { slot, ...motion };
 }
 
-export function sanitizeScores(raw, maxPlayers) {
+export function sanitizeScores(raw, maxPlayers = MAX_PLAYERS) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const size = roomSize(maxPlayers);
   const out = {};
-  let n = 0;
-  for (const [key, value] of Object.entries(raw)) {
-    if (n >= maxPlayers) break;
-    const slot = intIn(Number(key), 0, maxPlayers - 1);
-    const wins = intIn(value, 0, 999999);
-    if (slot != null && wins != null) {
-      out[slot] = wins;
-      n += 1;
-    }
+  // Percorre só os slots existentes (0..size-1): objeto com milhares de chaves
+  // inválidas custa no máximo 16 leituras, sem materializar Object.entries.
+  for (let slot = 0; slot < size; slot++) {
+    if (!Object.prototype.hasOwnProperty.call(raw, slot)) continue;
+    const wins = intIn(raw[slot], 0, 999999);
+    if (wins != null) out[slot] = wins;
   }
   return out;
 }
@@ -127,61 +135,90 @@ export function sanitizeSpawn(msg) {
   return { type: 'spawn', name, wave, speed, seq, t };
 }
 
-export function sanitizeStart(msg, maxPlayers = 16) {
+export function sanitizeStart(msg, maxPlayers = MAX_PLAYERS) {
+  const size = roomSize(maxPlayers);
+  if (!msg || typeof msg !== 'object') return null;
   const seed = intIn(msg.seed, 0, 0xffffffff);
   if (seed == null) return null;
   const humans = [];
   if (Array.isArray(msg.humans)) {
-    for (const slot of msg.humans.slice(0, maxPlayers)) {
-      if (intIn(slot, 0, maxPlayers - 1) != null && !humans.includes(slot)) humans.push(slot);
+    for (const slot of msg.humans.slice(0, size)) {
+      if (intIn(slot, 0, size - 1) != null && !humans.includes(slot)) humans.push(slot);
     }
   }
-  return { type: 'start', seed, humans, scores: sanitizeScores(msg.scores, maxPlayers) };
+  return { type: 'start', seed, humans, scores: sanitizeScores(msg.scores, size) };
 }
 
-export function sanitizeWin(msg, maxPlayers = 16) {
-  const slot = intIn(msg.slot, 0, maxPlayers - 1);
+export function sanitizeWin(msg, maxPlayers = MAX_PLAYERS) {
+  const size = roomSize(maxPlayers);
+  if (!msg || typeof msg !== 'object') return null;
+  const slot = intIn(msg.slot, 0, size - 1);
   if (slot == null) return null;
-  const out = { type: 'win', slot, scores: sanitizeScores(msg.scores, maxPlayers) };
+  const out = { type: 'win', slot, scores: sanitizeScores(msg.scores, size) };
   const id = shortString(msg.id, MAX_ID_LEN);
   if (id) out.id = id;
   return out;
 }
 
-export function sanitizeSnap(msg, maxPlayers = 16) {
+export function sanitizeSnap(msg, maxPlayers = MAX_PLAYERS) {
+  const size = roomSize(maxPlayers);
+  if (!msg || typeof msg !== 'object') return null;
   const seq = intIn(msg.seq, 0, 0x7fffffff);
   const t = finiteIn(msg.t, TIME_LIMIT) && msg.t >= 0 ? msg.t : null;
   if (seq == null || t == null) return null;
   const p = [];
   if (Array.isArray(msg.p)) {
-    for (const raw of msg.p.slice(0, maxPlayers)) {
-      const e = sanitizeEntity(raw, maxPlayers);
+    for (const raw of msg.p.slice(0, size)) {
+      const e = sanitizeEntity(raw, size);
       if (e) p.push(e);
     }
   }
   return { type: 'snap', seq, t, p };
 }
 
-export function sanitizeLobby(msg, maxPlayersDefault = 16) {
-  const maxPlayers = intIn(msg.max, 2, 64) ?? maxPlayersDefault;
+export function sanitizeLobby(msg, maxPlayersDefault = MAX_PLAYERS) {
+  if (!msg || typeof msg !== 'object') return null;
+  const fallbackMax = roomSize(maxPlayersDefault);
+  let maxPlayers = fallbackMax;
+  if (msg.max !== undefined) {
+    // O lobby não pode anunciar sala maior que a capacidade conhecida pelo
+    // chamador (MAX_PLAYERS ou o maxPlayers recebido no welcome).
+    const cleanMax = intIn(msg.max, 2, Math.min(MAX_PLAYERS, fallbackMax));
+    if (cleanMax != null) maxPlayers = cleanMax;
+  }
   const slots = {};
-  if (msg.slots && typeof msg.slots === 'object' && !Array.isArray(msg.slots)) {
-    let n = 0;
-    for (const [peerId, slot] of Object.entries(msg.slots)) {
-      if (n >= maxPlayers) break;
-      if (intIn(slot, 1, maxPlayers - 1) != null && typeof peerId === 'string' && peerId.length <= MAX_ID_LEN) {
+  let slotCount = 0;
+  const rawSlots = msg.slots;
+  if (rawSlots && typeof rawSlots === 'object' && !Array.isArray(rawSlots)) {
+    // for-in para no teto de chaves inspecionadas: objeto gigante não vira
+    // varredura completa. Chaves herdadas contam no teto e são descartadas.
+    let inspected = 0;
+    for (const peerId in rawSlots) {
+      if (inspected >= maxPlayers) break;
+      inspected += 1;
+      if (!Object.prototype.hasOwnProperty.call(rawSlots, peerId)) continue;
+      if (typeof peerId !== 'string' || peerId.length === 0 || peerId.length > MAX_ID_LEN) continue;
+      const slot = intIn(rawSlots[peerId], 1, maxPlayers - 1);
+      if (slot != null) {
         slots[peerId] = slot;
-        n += 1;
+        slotCount += 1;
       }
     }
   }
-  const count = intIn(msg.count, 1, maxPlayers) ?? 1 + Object.keys(slots).length;
+  const count = intIn(msg.count, 1, maxPlayers) ?? 1 + slotCount;
   return { type: 'lobby', count, max: maxPlayers, slots, scores: sanitizeScores(msg.scores, maxPlayers) };
 }
 
-export function sanitizeWelcome(msg, maxPlayersDefault = 16) {
-  const slot = intIn(msg.slot, 0, 63);
+export function sanitizeWelcome(msg, maxPlayersDefault = MAX_PLAYERS) {
+  if (!msg || typeof msg !== 'object') return null;
+  const fallbackMax = roomSize(maxPlayersDefault);
+  let maxPlayers = fallbackMax;
+  if (msg.maxPlayers !== undefined) {
+    const cleanMax = intIn(msg.maxPlayers, 2, MAX_PLAYERS);
+    if (cleanMax == null) return null;
+    maxPlayers = cleanMax;
+  }
+  const slot = intIn(msg.slot, 0, maxPlayers - 1);
   if (slot == null) return null;
-  const maxPlayers = intIn(msg.maxPlayers, 2, 64) ?? maxPlayersDefault;
   return { type: 'welcome', slot, maxPlayers };
 }

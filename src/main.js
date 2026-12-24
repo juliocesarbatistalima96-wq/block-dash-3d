@@ -30,6 +30,7 @@ import {
   netHumanSlots,
   normalizeRoomCode
 } from './net.js';
+import { MAX_PLAYERS } from './net-sanitize.js';
 
 // ───────────────────────────── Perfil gráfico ─────────────────────────────
 // Celular nasce no BAIXO e desktop no ALTO; o botão da pausa cicla os três e a
@@ -1872,11 +1873,17 @@ function syncScoresToNet() {
 }
 
 function applyScoresObject(scores) {
-  if (!scores || typeof scores !== 'object') return;
-  roomScores.clear();
-  for (const [slot, wins] of Object.entries(scores)) {
-    roomScores.set(Number(slot), Number(wins) || 0);
+  if (!scores || typeof scores !== 'object' || Array.isArray(scores)) return;
+  const clean = [];
+  // MAX_PLAYERS slots: valida chave e vitórias antes de tocar no Map.
+  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+    if (!Object.prototype.hasOwnProperty.call(scores, slot)) continue;
+    const wins = scores[slot];
+    if (!Number.isInteger(wins) || wins < 0 || wins > 999999) continue;
+    clean.push([slot, wins]);
   }
+  roomScores.clear();
+  for (const [slot, wins] of clean) roomScores.set(slot, wins);
   syncScoresToNet();
 }
 
@@ -3056,6 +3063,7 @@ netOnHandlers({
   onLeave: () => {
     roomScores.clear();
     syncScoresToNet();
+    net.maxPlayers = Math.min(MAX_PLAYERS, characters.length);
   },
   onWelcome: () => {
     // Sala nova pra este cliente: placar zerado (o lobby seguinte repõe o do host).
@@ -3116,6 +3124,7 @@ if (ui.btnCreateRoom) {
     ui.btnCreateRoom.disabled = true;
     setOnlineStatus('CRIANDO SALA…');
     try {
+      net.maxPlayers = Math.min(MAX_PLAYERS, characters.length);
       await netCreateRoom();
       roomScores.clear();
       syncScoresToNet();
@@ -3553,7 +3562,7 @@ selectSkin(state.selectedSkin, { silent: true });
 mountMusic();
 setupTouchControls();
 syncRecordHighlight();
-net.maxPlayers = characters.length;
+net.maxPlayers = Math.min(MAX_PLAYERS, characters.length);
 net.localSkin = () => state.selectedSkin;
 refreshLobbyUI();
 // Link de convite direto: ?sala=XXXX abre o painel e entra na sala sozinho.
