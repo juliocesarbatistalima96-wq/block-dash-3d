@@ -1,8 +1,8 @@
 // Arena: estádio arcade flutuante. Plataforma de painéis chanfrados com
-// borda luminosa, céu azul/roxo vibrante, holofotes volumétricos, arquibancadas
-// com torcida animada, faixas de advertência e pilares de energia nos cantos.
+// borda luminosa, céu azul/roxo vibrante, arquibancadas com torcida animada,
+// faixas de advertência e pilares de energia nos cantos.
 // Tudo procedural. Retorno/API preservados (tiles, tileAt, resetTiles, clouds,
-// updateCrowd, skyLasers, updateSkyLasers, podium, podiumMats, luzes...).
+// updateCrowd, updateSkyLasers, podium, podiumMats, luzes...).
 
 import * as THREE from 'three';
 import { ARENA, PALETTE } from './constants.js';
@@ -457,41 +457,6 @@ export function buildArena(scene) {
     }
   }
 
-  // ---------- Holofotes volumétricos (cones aditivos) ----------
-  // Cones abertos saindo dos 4 mastros em direção ao centro; opacidade baixa
-  // e sem depthWrite. Oscilam de leve em updateSkyLasers.
-  const coneGeo = new THREE.CylinderGeometry(0.22, 4.6, 22, 22, 1, true);
-  const coneMats = [
-    new THREE.MeshBasicMaterial({
-      color: 0x9fe8ff, transparent: true, opacity: 0.055, blending: THREE.AdditiveBlending,
-      depthWrite: false, side: THREE.DoubleSide, fog: false
-    }),
-    new THREE.MeshBasicMaterial({
-      color: 0xffb3f0, transparent: true, opacity: 0.05, blending: THREE.AdditiveBlending,
-      depthWrite: false, side: THREE.DoubleSide, fog: false
-    })
-  ];
-  const coneRig = [];
-  const upVec = new THREE.Vector3(0, 1, 0);
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const px = sx * (halfW + 11);
-      const pz = sz * (halfL + 11);
-      const cone = new THREE.Mesh(coneGeo, coneMats[sz < 0 ? 1 : 0]);
-      const origin = new THREE.Vector3(px, 7.2, pz);
-      const target = new THREE.Vector3(sx * -1.2, 0.4, sz * -4.5);
-      const dir = target.clone().sub(origin);
-      const len = dir.length();
-      dir.normalize();
-      cone.position.copy(origin).addScaledVector(dir, len * 0.5);
-      cone.quaternion.setFromUnitVectors(upVec, dir.clone().negate());
-      cone.scale.set(1, len / 22, 1);
-      cone.renderOrder = 1;
-      group.add(cone);
-      coneRig.push({ cone, origin: origin.clone(), target, baseQuat: cone.quaternion.clone(), phase: sx * 0.7 + sz * 1.3 });
-    }
-  }
-
   // ---------- Vazio: grade inferior distante ----------
   const voidPts = [];
   const span = 120;
@@ -528,34 +493,9 @@ export function buildArena(scene) {
   );
   group.add(stars);
 
-  // ---------- Feixes de laser cruzados no céu ----------
-  const skyLasers = new THREE.Group();
-  const beamGeo = new THREE.BoxGeometry(1, 1, 1);
-  const beamMats = [0xff5fc8, 0x2ee6ff].map(
-    (c) => new THREE.MeshBasicMaterial({
-      color: new THREE.Color(c).multiplyScalar(1.5),
-      transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
-    })
-  );
-  const skyBeams = [];
-  for (let i = 0; i < 6; i++) {
-    const beam = new THREE.Mesh(beamGeo, beamMats[i % 2]);
-    beam.scale.set(90 + (i % 3) * 25, 0.16, 0.16);
-    beam.position.set(((i % 3) - 1) * 12, 15 + i * 2, -38 - i * 4);
-    beam.rotation.z = (i % 2 === 0 ? 1 : -1) * (0.42 + (i % 3) * 0.12);
-    beam.rotation.y = ((i % 3) - 1) * 0.22;
-    beam.userData.baseZ = beam.rotation.z;
-    beam.userData.phase = i * 1.37;
-    beam.renderOrder = 1;
-    skyBeams.push(beam);
-    skyLasers.add(beam);
-  }
-  group.add(skyLasers);
-
+  // Nome mantido por compatibilidade (main.js chama updateSkyLasers(t) por
+  // frame): hoje anima só as faixas de advertência e os anéis dos pilares.
   function updateSkyLasers(t) {
-    for (const beam of skyBeams) {
-      beam.rotation.z = beam.userData.baseZ + Math.sin(t * 0.45 + beam.userData.phase) * 0.07;
-    }
     // Faixas de advertência deslizando em sentidos opostos.
     stripeTex.offset.x = (t * 0.55) % 1;
     stripeTexBack.offset.x = (-t * 0.55) % 1;
@@ -563,15 +503,6 @@ export function buildArena(scene) {
     for (const r of towerRings) {
       const p = 0.5 + 0.5 * Math.sin(t * 2.6 + r.phase);
       r.ring.scale.setScalar(0.92 + p * 0.16);
-    }
-    // Holofotes varrendo devagar.
-    for (const c of coneRig) {
-      const sway = Math.sin(t * 0.35 + c.phase) * 0.12;
-      const target = c.target.clone();
-      target.x += c.origin.x * sway * 0.35;
-      target.z += c.origin.z * sway * 0.35;
-      const dir = target.sub(c.origin).normalize();
-      c.cone.quaternion.setFromUnitVectors(upVec, dir.negate());
     }
   }
 
@@ -769,38 +700,6 @@ export function buildArena(scene) {
     stickMesh.instanceMatrix.needsUpdate = true;
   }
 
-  // ---------- Mastros de holofote nos cantos ----------
-  // Poste + cabeça com 3 lentes emissivas viradas pro centro (visual; a luz
-  // real continua sendo hemi/dir + spot do pódio).
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2c3c7a, roughness: 0.5, metalness: 0.55 });
-  const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(1.7) });
-  const poleGeo = new THREE.CylinderGeometry(0.14, 0.22, 8.2, 10);
-  const poleFootGeo = new THREE.CylinderGeometry(0.46, 0.62, 0.5, 12);
-  const lampHeadGeo = new THREE.BoxGeometry(1.9, 0.7, 0.3);
-  const lampFaceGeo = new THREE.BoxGeometry(0.42, 0.42, 0.09);
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const px = sx * (halfW + 11);
-      const pz = sz * (halfL + 11);
-      const foot = new THREE.Mesh(poleFootGeo, poleMat);
-      foot.position.set(px, -2.9, pz);
-      group.add(foot);
-      const pole = new THREE.Mesh(poleGeo, poleMat);
-      pole.position.set(px, 3.2, pz);
-      group.add(pole);
-      const head = new THREE.Group();
-      head.position.set(px, 7.4, pz);
-      head.add(new THREE.Mesh(lampHeadGeo, poleMat));
-      for (const lx of [-0.58, 0, 0.58]) {
-        const face = new THREE.Mesh(lampFaceGeo, lampMat);
-        face.position.set(lx, 0, 0.17);
-        head.add(face);
-      }
-      head.lookAt(0, 1.2, 0);
-      group.add(head);
-    }
-  }
-
   // ---------- Luzes ----------
   // Calibragem para os beans toon (MeshToonMaterial, três bandas 0.32/0.68/0.90):
   // - hemi 1.55 → 1.0: o preenchimento azul sozinho somava ~0.5/π no branco.
@@ -845,7 +744,7 @@ export function buildArena(scene) {
   return {
     group, platform, hemi, dir, pink, cyan, gridMat, fenceMat, fenceCoreMat,
     podium, podiumMats: [podiumOuterMat, podiumGoldMat, podiumDiscMat],
-    tiles, tileAt, resetTiles, clouds, updateCrowd, skyLasers, updateSkyLasers,
+    tiles, tileAt, resetTiles, clouds, updateCrowd, updateSkyLasers,
     stripeTex, stripeMats
   };
 }

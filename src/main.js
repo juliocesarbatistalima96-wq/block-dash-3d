@@ -1216,10 +1216,11 @@ function showScreen(name) {
   // O stick e os botões touch só existem durante a partida: no menu e nas
   // telas de fim eles ficariam por cima do texto.
   if (ui.touch) ui.touch.classList.toggle('on', name === null);
-  // Música arcade procedural: ligada só com a tela de jogo na frente
-  // (playing/dying compartilham a tela nula); menu, pausa e telas finais
-  // desligam — o gain dela vive no master, então MUTE/volume mandam junto.
-  audio.setArcadeMusic(name === null);
+  // Música arcade procedural: NÃO inicia automaticamente ao começar/reiniciar
+  // a partida (nem em qualquer troca de tela). O padrão é silêncio; o sistema
+  // continua em audio.setArcadeMusic(on) para quem quiser ligar de propósito.
+  // Efeitos sonoros (SFX) seguem normais.
+  audio.setArcadeMusic(false);
 }
 
 let toastTimer = null;

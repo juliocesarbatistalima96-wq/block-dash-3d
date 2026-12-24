@@ -1,7 +1,10 @@
 // MUSIC MINI — player YouTube via IFrame API + piso SFX procedural.
-// Container do player montado no DOM o tempo todo; fechamento do painel esconde
-// via classe (visibility/opacity/transform), nunca display:none, pra música
-// continuar tocando enquanto o jogador fecha o painel para jogar.
+// Container do painel fica no DOM o tempo todo, mas o iframe/API do YouTube só
+// são criados após clique no botão de música (ou envio da busca): nada toca ao
+// carregar a página, no menu, ao iniciar/reiniciar partida ou ao reconectar.
+// O botão #music-toggle é o interruptor liga/desliga (.on = ligado); fechar o
+// painel esconde via classe (visibility/opacity/transform), nunca display:none,
+// pra música continuar tocando enquanto o jogador fecha o painel para jogar.
 //
 // Reprodução: ID de vídeo, URL do YouTube (watch/shorts/live/embed/youtu.be),
 // ID de playlist (list=) ou termo de texto. Busca por texto não existe mais na
@@ -72,9 +75,20 @@ const SEARCH_TIMEOUT_MS = 4000;
 
 let mounted = false;
 let open = false;
+// Interruptor mestre da música (botão #music-toggle). Nasce SEMPRE desligado:
+// nada toca ao carregar a página, entrar no menu, iniciar/reiniciar partida ou
+// reconectar — só liga por clique explícito no botão ou envio da busca.
+let musicOn = false;
 let ytPlayer = null;
 let ytReady = false;
+// Pedido de play pendente de um clique no botão enquanto o player carrega.
+let pendingStart = false;
 let pendingInput = '';
+// Criação preguiçosa do player: a API e o iframe do YouTube só nascem depois
+// do gesto do usuário (antes eram criados no boot, dentro de mountMusic).
+let startingPlayer = false;
+let playerReadyPromise = null;
+let playerReadyResolve = null;
 let musicVolume = 0.85;
 let musicMuted = false;
 let lastPlayback = { kind: 'none', id: '', label: '' };
@@ -186,12 +200,16 @@ function buildEmbedSrc(videoId, origin) {
   params.set('playsinline', '1');
   params.set('rel', '0');
   params.set('modestbranding', '1');
+  // Autoplay explicitamente desligado no embed: o vídeo só toca por loadVideoById
+  // disparado de um gesto do usuário (botão de música ou busca).
+  params.set('autoplay', '0');
   if (origin) params.set('origin', origin);
   return `${YT_HOST}/embed/${id}?${params.toString()}`;
 }
 
-// Vídeo que o iframe carrega antes do onReady: o que o jogador deixou salvo, se
-// for ID direto; senão o primeiro fallback. loadInitial troca em seguida por cue.
+// Vídeo que o iframe carrega (parado, autoplay=0) quando o usuário liga a
+// música: o que o jogador deixou salvo, se for ID direto; senão o primeiro
+// fallback. startPlayback cuida do play explícito depois do onReady.
 function pickInitialVideoId() {
   const saved = readLastQuery();
   if (saved) {
@@ -420,6 +438,8 @@ function playPlaylist(id, { cue = false } = {}) {
 
 function playFallback(reason, { cue = false } = {}) {
   if (!ytPlayer || !ytReady) return false;
+  // Música desligada não gira fallback: reprodução só com autorização do usuário.
+  if (!musicOn) return false;
   if (fallbackTries >= FALLBACK_VIDEOS.length) {
     // Sem reset aqui: só PLAYING ou uma busca nova zeram a contagem. Assim o
     // player parado num ID morto não recarrega a lista inteira a cada erro.
@@ -443,6 +463,8 @@ function playFallback(reason, { cue = false } = {}) {
 const RECOVERABLE_ERRORS = new Set([100, 101, 150]);
 
 function handlePlayerError(code) {
+  // Erro de player desligado não encadeia nada (nem fila nem fallback).
+  if (!musicOn) return;
   const hints = {
     2: 'ID de vídeo inválido.',
     5: 'player HTML5 indisponível neste navegador.',
@@ -517,22 +539,33 @@ function createYtPlayer() {
       onReady: (e) => {
         ytPlayer = e.target;
         ytReady = true;
+        startingPlayer = false;
         applyIframePolicy();
         if (!musicMuted) ytPlayer.unMute();
         ytPlayer.setVolume(Math.round(musicVolume * 100));
+        resolvePlayerReady(true);
         if (pendingInput) {
           const queued = pendingInput;
           pendingInput = '';
           void runSearch(queued, { fromQueue: true });
-        } else {
-          void loadInitial();
+        } else if (musicOn && pendingStart) {
+          pendingStart = false;
+          void startPlayback();
         }
       },
       onStateChange: (e) => {
+        const state = Number(e?.data);
         // PLAYING (1) é a única prova de que o ID atual tocou: zera a contagem
         // da rotação para o próximo erro começar a fila do zero e limpa o
         // status de erro que estava grudado na tela.
-        if (Number(e?.data) === 1) {
+        if (state === 1) {
+          // Rede de segurança contra autoplay do próprio iframe: com a música
+          // desligada, qualquer PLAYING é interrompido na hora.
+          if (!musicOn) {
+            try { ytPlayer?.pauseVideo?.(); } catch { /* player inválido */ }
+            try { ytPlayer?.stopVideo?.(); } catch { /* player inválido */ }
+            return;
+          }
           fallbackTries = 0;
           setStatus('');
         }
@@ -585,38 +618,109 @@ function playFromCandidates(ids, label, { cue = false } = {}) {
   return '';
 }
 
-// Carregamento inicial: última escolha do usuário, se houver; senão o mix padrão.
-// Usa cue (carrega sem apertar play) — autoplay nunca é forçado.
-async function loadInitial() {
-  if (!ytPlayer || !ytReady) return;
+const ORIGIN_ERR = 'ERRO 153: ABRA O JOGO POR http:// OU https:// (Vercel ou npm run serve) — file:// NÃO TEM ORIGEM.';
+const YT_UNAVAILABLE = 'YOUTUBE INDISPONÍVEL — SEM REDE OU BLOQUEADO PELO NAVEGADOR.';
 
+function resolvePlayerReady(ok) {
+  const resolve = playerReadyResolve;
+  playerReadyResolve = null;
+  playerReadyPromise = null;
+  if (resolve) resolve(ok);
+}
+
+function failPlayer(message) {
+  startingPlayer = false;
+  pendingInput = '';
+  pendingStart = false;
+  setStatus(message, true);
+  resolvePlayerReady(false);
+}
+
+function startPlayerCreation() {
+  startingPlayer = true;
+  void loadYouTubeApi()
+    .then(() => {
+      if (!ytPlayer) {
+        // ytReady só vira true no onReady; guarda a instância já aqui para o
+        // whenPlayerReady não recriar o player enquanto ele carrega.
+        const created = createYtPlayer();
+        if (!created) {
+          failPlayer(YT_UNAVAILABLE);
+          return;
+        }
+        ytPlayer = created;
+      }
+    })
+    .catch(() => failPlayer(YT_UNAVAILABLE));
+}
+
+// Garante API + iframe + YT.Player criados sob um gesto do usuário. Só é
+// chamada por turnMusicOn/submitSearch — nunca no boot.
+function whenPlayerReady() {
+  if (ytPlayer && ytReady) return Promise.resolve(true);
+  if (!resolveOrigin()) {
+    setStatus(ORIGIN_ERR, true);
+    return Promise.resolve(false);
+  }
+  if (!playerReadyPromise) {
+    playerReadyPromise = new Promise((resolve) => { playerReadyResolve = resolve; });
+  }
+  if (!startingPlayer && !ytPlayer) startPlayerCreation();
+  return playerReadyPromise;
+}
+
+// Reprodução explícita: só entra por clique no botão de música ou envio da
+// busca. Toca o último termo salvo, se houver; senão o mix padrão. Nunca é
+// chamada no boot, no menu, em start/restart de partida nem em reconexão.
+async function startPlayback() {
+  if (!musicOn) return false;
   const saved = readLastQuery();
   if (saved) {
     const parsed = parseInput(saved);
-    if (parsed.kind === 'video' && playVideo(parsed.id, { cue: true })) {
+    if (parsed.kind === 'video' && playVideo(parsed.id)) {
       lastPlayback = { kind: 'video', id: parsed.id, label: saved };
-      return;
+      setStatus(`TOCANDO VÍDEO ${parsed.id}`);
+      return true;
     }
-    if (parsed.kind === 'playlist' && playPlaylist(parsed.id, { cue: true })) {
+    if (parsed.kind === 'playlist' && playPlaylist(parsed.id)) {
       lastPlayback = { kind: 'playlist', id: parsed.id, label: saved };
-      return;
+      setStatus('TOCANDO PLAYLIST');
+      return true;
     }
     if (parsed.kind === 'text') {
+      setStatus(`PROCURANDO: ${saved}`);
       const ids = await searchVideoIds(saved);
-      if (ids.length && playFromCandidates(ids, saved, { cue: true })) {
-        setStatus(`MIX: ${saved}`);
-        return;
+      if (!musicOn) return false;
+      if (ids.length && playFromCandidates(ids, saved)) {
+        setStatus(`TOCANDO: ${saved}`);
+        return true;
       }
     }
   }
-
+  if (!musicOn) return false;
+  setStatus(`PROCURANDO: ${DEFAULT_QUERY}`);
   const ids = await searchVideoIds(DEFAULT_QUERY);
-  if (ids.length && playFromCandidates(ids, DEFAULT_QUERY, { cue: true })) {
-    setStatus(`MIX: ${DEFAULT_QUERY}`);
-    return;
+  if (!musicOn) return false;
+  if (ids.length && playFromCandidates(ids, DEFAULT_QUERY)) {
+    setStatus(`TOCANDO: ${DEFAULT_QUERY}`);
+    return true;
   }
+  return playFallback('busca automática indisponível');
+}
 
-  playFallback('busca automática indisponível', { cue: true });
+// Desliga a reprodução de verdade: pausa, para, limpa fila e fallback. O
+// iframe permanece montado (parado) para religar rápido no próximo clique;
+// nada recomeça sozinho.
+function stopPlayback() {
+  pendingInput = '';
+  pendingStart = false;
+  searchQueue = [];
+  searchQueueLabel = '';
+  fallbackTries = 0;
+  if (ytPlayer && ytReady) {
+    try { ytPlayer.pauseVideo?.(); } catch { /* player recém-destruído */ }
+    try { ytPlayer.stopVideo?.(); } catch { /* player recém-destruído */ }
+  }
 }
 
 async function runSearch(raw, { fromQueue = false } = {}) {
@@ -693,11 +797,31 @@ async function runSearch(raw, { fromQueue = false } = {}) {
 }
 
 export function searchMusic(term) {
-  return runSearch(term);
+  return submitSearch(term);
+}
+
+// Busca é ação explícita do usuário: liga o interruptor, abre o painel e, se o
+// player ainda não existe, guarda o termo para o onReady tocar assim que abrir.
+function submitSearch(raw) {
+  const value = String(raw || '').trim();
+  if (parseInput(value).kind === 'empty') {
+    setStatus('DIGITE UM LINK, UM ID OU UM TERMO DE BUSCA.', true);
+    return Promise.resolve({ ok: false, reason: 'empty' });
+  }
+  setMusicOn(true);
+  setMusicOpen(true);
+  pendingStart = false;
+  if (ytReady) return runSearch(value);
+  pendingInput = value;
+  setStatus('CARREGANDO PLAYER…');
+  return whenPlayerReady().then((ok) => {
+    if (!ok) return { ok: false, reason: 'player-unavailable' };
+    return { ok: true, queued: true };
+  });
 }
 
 function bindMusic() {
-  if (els.toggle) els.toggle.addEventListener('click', () => setMusicOpen(!open));
+  if (els.toggle) els.toggle.addEventListener('click', () => toggleMusic());
   if (els.close) els.close.addEventListener('click', () => setMusicOpen(false));
   if (els.musicVol) {
     els.musicVol.addEventListener('input', () => {
@@ -715,16 +839,64 @@ function bindMusic() {
   if (els.searchForm) {
     els.searchForm.addEventListener('submit', (event) => {
       event.preventDefault();
-      searchMusic(els.searchInput ? els.searchInput.value : '');
+      void submitSearch(els.searchInput ? els.searchInput.value : '');
     });
   }
+}
+
+// Estado ligado/desligado visível no botão: classe .on (CSS existente),
+// aria-pressed e title/aria-label explícitos.
+function setMusicOn(value) {
+  musicOn = Boolean(value);
+  if (!els.toggle) return;
+  els.toggle.classList.toggle('on', musicOn);
+  els.toggle.setAttribute('aria-pressed', String(musicOn));
+  els.toggle.setAttribute('aria-label', musicOn ? 'Música ligada — clique para desligar' : 'Música desligada — clique para ligar');
+  els.toggle.title = musicOn ? 'Música ligada (clique para desligar)' : 'Música desligada (clique para ligar)';
+}
+
+function toggleMusic() {
+  if (musicOn) turnMusicOff();
+  else turnMusicOn();
+}
+
+// Clique que liga: único caminho que cria o player do YouTube e dá play.
+function turnMusicOn() {
+  if (musicOn) return;
+  setMusicOn(true);
+  setMusicOpen(true);
+  if (pendingInput) {
+    // Já existe uma busca do usuário na fila; o onReady toca aquele termo.
+    pendingStart = false;
+    return;
+  }
+  if (ytReady) {
+    pendingStart = false;
+    void startPlayback();
+    return;
+  }
+  pendingStart = true;
+  setStatus('CARREGANDO PLAYER…');
+  void whenPlayerReady().then((ok) => {
+    if (ok) return;
+    pendingStart = false;
+    setMusicOn(false);
+  });
+}
+
+// Clique que desliga: interrompe a reprodução e não deixa nada recomeçar.
+function turnMusicOff() {
+  setMusicOn(false);
+  stopPlayback();
+  setStatus('MÚSICA DESLIGADA');
 }
 
 export function setMusicOpen(value) {
   open = Boolean(value);
   if (els.panel) els.panel.classList.toggle('music-panel-closed', !open);
   if (els.toggle) {
-    els.toggle.classList.toggle('on', open);
+    // .on indica música LIGADA (não painel aberto); o estado do painel vai no
+    // aria-expanded. Abrir/fechar o painel nunca inicia reprodução.
     els.toggle.setAttribute('aria-expanded', String(open));
   }
   saveOpen(open);
@@ -756,31 +928,20 @@ export function mountMusic() {
 
   open = readOpen();
   if (els.panel) els.panel.classList.toggle('music-panel-closed', !open);
-  if (els.toggle) {
-    els.toggle.classList.toggle('on', open);
-    els.toggle.setAttribute('aria-expanded', String(open));
+  if (els.toggle) els.toggle.setAttribute('aria-expanded', String(open));
+  // Interruptor nasce desligado; nada de API/iframe/YouTube até o clique.
+  setMusicOn(false);
+  if (open) {
+    // file:// tem origin "null": o YouTube responde 153. Só avisa; o player
+    // nem será criado nesse caso (whenPlayerReady recusa sem origin).
+    setStatus(resolveOrigin() ? 'MÚSICA DESLIGADA — CLIQUE NO BOTÃO DE MÚSICA PARA TOCAR.' : ORIGIN_ERR, true);
   }
-
-  if (!resolveOrigin()) {
-    // file:// tem origin "null": o YouTube responde 153 e desenha a caixa de
-    // erro nativa ("Erro de configuração do player de vídeo"). Nem cria o
-    // player nesse caso — o painel explica como abrir o jogo direito.
-    setStatus('ERRO 153: ABRA O JOGO POR http:// OU https:// (Vercel ou npm run serve) — file:// NÃO TEM ORIGEM.', true);
-    return;
-  }
-
-  void loadYouTubeApi()
-    .then(() => createYtPlayer())
-    .catch(() => {
-      // API do YouTube indisponível: painel fica montado sem fonte; o slider SFX
-      // continua funcionando e a busca reage quando o player estiver pronto.
-      setStatus('YOUTUBE INDISPONÍVEL — SEM REDE OU BLOQUEADO PELO NAVEGADOR.', true);
-    });
 }
 
 export function getMusicState() {
   return {
     open,
+    musicOn,
     musicVolume,
     musicMuted,
     ytReady,
@@ -798,6 +959,9 @@ window.BlockDashMusic = {
   open: () => setMusicOpen(true),
   close: () => setMusicOpen(false),
   isOpen: () => !els.panel?.classList.contains('music-panel-closed'),
+  start: () => turnMusicOn(),
+  stop: () => turnMusicOff(),
+  isOn: () => musicOn,
   setMusicVolume,
   getMusicVolume,
   setMusicMuted,
@@ -805,11 +969,18 @@ window.BlockDashMusic = {
   getSfxVolume,
   audio,
   searchMusic,
-  playVideo: (id) => playVideo(id),
+  playVideo: (id) => {
+    if (!playVideo(id)) return false;
+    setMusicOn(true);
+    return true;
+  },
   parseInput,
   getState: getMusicState,
   getFallbacks: () => FALLBACK_VIDEOS.map((video) => ({ ...video })),
-  playNextFallback: (reason) => playFallback(reason || 'manual'),
+  playNextFallback: (reason) => {
+    setMusicOn(true);
+    return playFallback(reason || 'manual');
+  },
   handlePlayerError: (code) => handlePlayerError(Number(code) || 0)
 };
 
