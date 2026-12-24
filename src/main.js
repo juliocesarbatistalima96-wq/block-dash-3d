@@ -2016,7 +2016,7 @@ function applyRemoteBreak(wallSeq, boxIndex) {
   if (!wall) return false;
   if (!Number.isInteger(boxIndex) || boxIndex < 0 || boxIndex >= wall.boxes.length) return false;
   const b = wall.boxes[boxIndex];
-  if (!b || b.broken) return false;
+  if (!b || b.broken || !b.breakable) return false;
   netFlags.applyingRemoteBreak = true;
   try {
     physics.breakBox(wall, b, null);
@@ -2028,12 +2028,13 @@ function applyRemoteBreak(wallSeq, boxIndex) {
 
 function applyRemoteElim(msg) {
   const ch = net.role === 'host' ? hostCharForSlot(msg.slot) : clientCharForSlot(msg.slot);
-  if (!ch || !ch.alive) return;
+  if (!ch || !ch.alive) return false;
   ch.alive = false;
   ch.deadTimer = 0;
   ch.dashTime = 0;
   checkOnlineHumanWin();
   updateHud();
+  return true;
 }
 
 // Emojis rápidos: mostram no próprio bean na hora e, online, viajam como
@@ -2041,7 +2042,9 @@ function applyRemoteElim(msg) {
 const EMOTES = ['😂', '💀', '👑', '🔥'];
 
 function applyRemoteEmote(ch, emoji) {
-  if (ch && EMOTES.includes(emoji)) showBeanEmote(ch.bean, emoji, visualTime);
+  if (!ch || !EMOTES.includes(emoji)) return false;
+  showBeanEmote(ch.bean, emoji, visualTime);
+  return true;
 }
 
 function sendEmote(emoji) {
@@ -2060,8 +2063,10 @@ function onNetEmote(msg) {
 
 function onNetRemoteEmote(msg, fromPeerId) {
   const slot = net.slotByPeer.get(fromPeerId);
-  if (slot != null) applyRemoteEmote(hostCharForSlot(slot), msg.emoji);
-  netBroadcast(msg, fromPeerId);
+  if (slot == null) return;
+  if (applyRemoteEmote(hostCharForSlot(slot), msg.emoji)) {
+    netBroadcast(msg, fromPeerId);
+  }
 }
 
 function syncEmoteBar() {
@@ -3069,12 +3074,10 @@ netOnHandlers({
   onSnap: onNetSnap,
   onClientState: onNetClientState,
   onRemoteBreak: (msg, fromPeerId) => {
-    applyRemoteBreak(msg.wallSeq, msg.boxIndex);
-    netBroadcast(msg, fromPeerId);
+    if (applyRemoteBreak(msg.wallSeq, msg.boxIndex)) netBroadcast(msg, fromPeerId);
   },
   onRemoteElim: (msg, fromPeerId) => {
-    applyRemoteElim(msg);
-    netBroadcast(msg, fromPeerId);
+    if (applyRemoteElim(msg)) netBroadcast(msg, fromPeerId);
   },
   onPeerGone: (peerId, slot) => {
     const ch = bots[slot - 1];

@@ -121,6 +121,52 @@ function sendSafe(conn, msg) {
   }
 }
 
+// Rate limit por peer e por tipo de mensagem no host. Rajadas curtas cobrem o
+// uso legítimo (hello no open, ~30 Hz de state, várias quebras num mesmo dash);
+// acima disso o pacote é descartado antes de sanitizar ou retransmitir.
+const HOST_RATE_LIMITS = {
+  hello: { burst: 3, perSecond: 1 },
+  state: { burst: 90, perSecond: 45 },
+  break: { burst: 16, perSecond: 8 },
+  elim: { burst: 4, perSecond: 1 },
+  emote: { burst: 8, perSecond: 4 }
+};
+const hostRateBuckets = new Map(); // peerId -> Map<tipo, { tokens, last }>
+
+function allowHostMessage(peerId, type) {
+  if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(HOST_RATE_LIMITS, type)) {
+    return true;
+  }
+  const limit = HOST_RATE_LIMITS[type];
+  let buckets = hostRateBuckets.get(peerId);
+  if (!buckets) {
+    buckets = new Map();
+    hostRateBuckets.set(peerId, buckets);
+  }
+  const now = Date.now();
+  let bucket = buckets.get(type);
+  if (!bucket) {
+    bucket = { tokens: limit.burst, last: now };
+    buckets.set(type, bucket);
+  } else {
+    const elapsed = Math.max(0, now - bucket.last) / 1000;
+    bucket.tokens = Math.min(limit.burst, bucket.tokens + elapsed * limit.perSecond);
+    bucket.last = now;
+  }
+  if (bucket.tokens < 1) return false;
+  bucket.tokens -= 1;
+  return true;
+}
+
+function closeConnQuietly(conn) {
+  if (!conn) return;
+  try {
+    conn.close();
+  } catch {
+    /* já fechada */
+  }
+}
+
 function allocSlot() {
   for (let slot = 1; slot < net.maxPlayers; slot++) {
     if (!net.peerBySlot.has(slot)) return slot;
@@ -166,27 +212,54 @@ function handleHostConn(conn) {
     if (net.role !== 'host' || !net.peer) return;
     if (isPos) {
       clearOpenTimer(conn);
+      const existing = net.posConns.get(peerId);
+      if (existing && existing !== conn) {
+        if (connIsOpen(existing)) {
+          // H07: uma conexão de posição por peer; a duplicada é fechada.
+          closeConnQuietly(conn);
+          return;
+        }
+        net.posConns.delete(peerId);
+        clearOpenTimer(existing);
+        closeConnQuietly(existing);
+      }
       net.posConns.set(peerId, conn);
       return;
     }
-    if (net.slotByPeer.has(peerId)) return;
-    const slot = allocSlot();
-    if (slot < 0) {
-      sendSafe(conn, { type: 'full' });
-      setTimeout(() => {
-        try { conn.close(); } catch { /* já fechada */ }
-      }, 60);
-      return;
+    const existing = net.conns.get(peerId);
+    if (existing && existing !== conn) {
+      if (connIsOpen(existing)) {
+        // H07: só uma conexão de eventos ativa por peer; a duplicada é fechada
+        // e o close dela não derruba o slot (guarda no handler de close).
+        closeConnQuietly(conn);
+        return;
+      }
+      net.conns.delete(peerId);
+      clearOpenTimer(existing);
+      closeConnQuietly(existing);
     }
-    net.slotByPeer.set(peerId, slot);
-    net.peerBySlot.set(slot, peerId);
+    // Reaproveita o slot se um state chegou antes do open (não duplica vaga).
+    let slot = net.slotByPeer.get(peerId);
+    if (slot == null) {
+      slot = allocSlot();
+      if (slot < 0) {
+        sendSafe(conn, { type: 'full' });
+        setTimeout(() => closeConnQuietly(conn), 60);
+        return;
+      }
+      net.slotByPeer.set(peerId, slot);
+      net.peerBySlot.set(slot, peerId);
+    }
     net.conns.set(peerId, conn);
     sendSafe(conn, { type: 'welcome', slot, maxPlayers: net.maxPlayers });
     broadcastLobby();
   });
 
   conn.on('data', (msg) => {
-    if (!msg || typeof msg !== 'object') return;
+    if (net.role !== 'host' || !msg || typeof msg !== 'object') return;
+    // Só os canais ativos do peer (evento e posição) alimentam o host; uma
+    // conexão duplicada não processa dados nem antes do close propagar.
+    if (conn !== net.conns.get(peerId) && conn !== net.posConns.get(peerId)) return;
     handleHostMessage(peerId, msg);
   });
 
@@ -196,11 +269,14 @@ function handleHostConn(conn) {
       if (net.posConns.get(peerId) === conn) net.posConns.delete(peerId);
       return;
     }
+    // Conexão duplicada/fechada antes do open não pode desmontar o peer ativo.
+    if (net.conns.get(peerId) !== conn) return;
     const slot = net.slotByPeer.get(peerId);
     net.conns.delete(peerId);
     net.slotByPeer.delete(peerId);
     net.clientStates.delete(peerId);
     net.peerSkins.delete(peerId);
+    hostRateBuckets.delete(peerId);
     if (slot != null) {
       net.peerBySlot.delete(slot);
       if (net.handlers.onPeerGone) net.handlers.onPeerGone(peerId, slot);
@@ -210,13 +286,18 @@ function handleHostConn(conn) {
 }
 
 function handleHostMessage(peerId, msg) {
+  if (!allowHostMessage(peerId, msg.type)) return;
   // Slot autoritativo: o do mapa peer→slot, nunca o declarado pelo cliente.
   const peerSlot = net.slotByPeer.has(peerId) ? net.slotByPeer.get(peerId) : null;
   switch (msg.type) {
     case 'hello': {
       const skin = sanitizeSkin(msg.skin);
-      if (skin) net.peerSkins.set(peerId, skin);
-      broadcastLobby();
+      // Só reemite lobby quando a skin muda de verdade: hello repetido não
+      // amplifica o broadcast (alternâncias ficam limitadas pelo rate limit).
+      if (skin && net.peerSkins.get(peerId) !== skin) {
+        net.peerSkins.set(peerId, skin);
+        broadcastLobby();
+      }
       break;
     }
     case 'state': {
@@ -523,6 +604,7 @@ export function netLeave(silent = false) {
   net.peerBySlot.clear();
   net.peerSkins.clear();
   net.clientStates.clear();
+  hostRateBuckets.clear();
   if (peer) {
     try { peer.destroy(); } catch { /* já destruído */ }
   }
